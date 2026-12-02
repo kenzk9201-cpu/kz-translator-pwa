@@ -29,5 +29,21 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "screenshots": [
+    {
+      "src": "./icons/screenshot-wide.png",
+      "sizes": "1280x800",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "KZ翻譯 PWA 桌面版：英文字首／字根／字尾彩色拆解單字卡"
+    },
+    {
+      "src": "./icons/screenshot-mobile.png",
+      "sizes": "540x960",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "KZ翻譯 PWA 行動版：隨時查詢與詞素記憶卡"
+    }
   ]
 }
