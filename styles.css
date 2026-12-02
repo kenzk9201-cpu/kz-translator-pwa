@@ -836,7 +836,8 @@ button, input, select, textarea {
   margin-bottom: 0;
 }
 
-.field label {
+.field label,
+.field-group-label {
   display: block;
   font-size: 13px;
   font-weight: 500;
