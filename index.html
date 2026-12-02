@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#1B2028">
+  <meta name="description" content="KZ翻譯 PWA：自由輸入或貼上文章選取翻譯，並以紅/藍/綠彩色拆解英文單字字首、字根、字尾與記憶技巧。">
+  <title>KZ翻譯 PWA — 字首字根字尾翻譯與雙語閱讀</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- 頂部導覽列 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#lookup" class="brand" id="brandHomeLink">
+        <span class="brand-tri" aria-hidden="true">
+          <span class="tri-p">K</span><span class="tri-r">Z</span><span class="tri-s">譯</span>
+        </span>
+        <span class="brand-title">KZ翻譯 PWA</span>
+      </a>
+
+      <nav class="nav-tabs" aria-label="主要功能切換">
+        <button type="button" class="nav-tab is-active" data-tab="lookup">單字與文字翻譯</button>
+        <button type="button" class="nav-tab" data-tab="reader">文章閱讀選取譯</button>
+        <button type="button" class="nav-tab" data-tab="wordbook">
+          單字本 <span class="tab-count" id="wordbookCount">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span class="engine-tag" id="activeEngineBadge">Google 免費端點</span>
+        <button type="button" class="btn btn-sm is-hidden" id="installPwaBtn">安裝為 App</button>
+        <button type="button" class="btn btn-sm" id="openSettingsBtn" aria-label="開啟設定">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"></path>
+          </svg>
+          設定
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <!-- 頁首焦點列與字首／字根／字尾圖例 -->
+    <section class="hero-strip">
+      <div>
+        <h1 class="hero-title">英文字首・字根・字尾拆解翻譯</h1>
+        <p class="hero-desc">輸入或貼上任意單字與文章，點選或框選英文單字即可呈現紅／藍／綠詞素彩標與記憶技巧。</p>
+      </div>
+      <div class="color-legend" aria-label="詞素顏色圖例">
+        <span class="legend-item"><span class="legend-swatch legend-swatch--prefix"></span>字首 Prefix</span>
+        <span class="legend-item"><span class="legend-swatch legend-swatch--root"></span>字根 Root</span>
+        <span class="legend-item"><span class="legend-swatch legend-swatch--suffix"></span>字尾 Suffix</span>
+      </div>
+    </section>
+
+    <!-- 分頁 1：單字與文字翻譯 -->
+    <section id="tab-lookup" class="tab-panel is-active">
+      <div class="panel-surface">
+        <div class="input-row">
+          <textarea id="lookupInput" class="lookup-input" rows="2" placeholder="輸入英文單字（如 incredible、indifferent）或貼上一段英文句子／文章進行翻譯..."></textarea>
+          <div class="input-actions">
+            <button type="button" class="btn" id="pasteLookupBtn" title="從剪貼簿貼上並翻譯">貼上</button>
+            <button type="button" class="btn btn-primary" id="runLookupBtn">翻譯拆解</button>
+          </div>
+        </div>
+        <div class="sample-bar">
+          <span class="sample-label">快速範例：</span>
+          <div id="sampleChipsWrap" style="display:inline-flex;gap:6px;flex-wrap:wrap;"></div>
+        </div>
+      </div>
+
+      <!-- 主顯示結果區（單字詞素彩標卡或整段翻譯） -->
+      <div id="lookupResultContainer"></div>
+
+      <!-- 當輸入為多字句或段落時，點選或反白任一英文單字後於下方顯示的即時單字拆解卡 -->
+      <div id="inlineWordCardContainer"></div>
+    </section>
+
+    <!-- 分頁 2：文章閱讀與選取即譯 -->
+    <section id="tab-reader" class="tab-panel">
+      <div class="reader-layout">
+        <div class="panel-surface">
+          <div class="reader-controls">
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-primary btn-sm" id="renderReaderBtn">套用文章至閱讀區</button>
+              <button type="button" class="btn btn-sm" id="toggleBilingualBtn">整篇雙語對照翻譯</button>
+              <button type="button" class="btn btn-sm" id="loadSampleArticleBtn">載入範例文章</button>
+              <label class="btn btn-sm" for="importTextFileInput" style="margin:0;">匯入文字檔</label>
+              <input type="file" id="importTextFileInput" accept=".txt,.md,text/plain" class="is-hidden">
+            </div>
+            <button type="button" class="btn btn-sm" id="toggleEditorBtn">收合輸入框</button>
+          </div>
+
+          <textarea id="readerInput" class="reader-editor" placeholder="貼上英文新聞、學習筆記或電子書段落，點擊「套用文章至閱讀區」後即可點字或選字即譯..."></textarea>
+
+          <div id="readerCanvas" class="reader-canvas" aria-label="互動英文文章閱讀區"></div>
+        </div>
+
+        <aside class="reader-dock" aria-label="閱讀器選字詞素卡">
+          <div id="readerCardContainer">
+            <div class="morpheme-card-shell">
+              <div class="empty-state">在左側文章中點擊或反白任一英文單字，即可在此處即時顯示字首／字根／字尾彩色記憶卡。</div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 分頁 3：本機單字本（仿參考圖雙欄單字頁） -->
+    <section id="tab-wordbook" class="tab-panel">
+      <div class="wordbook-header">
+        <input type="text" id="wordbookSearch" class="wordbook-search" placeholder="搜尋已收藏的單字或中文釋義...">
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-sm" id="exportCsvBtn">匯出 CSV</button>
+          <button type="button" class="btn btn-sm" id="exportJsonBtn">匯出 JSON</button>
+        </div>
+      </div>
+      <div id="wordbookContainer"></div>
+    </section>
+  </main>
+
+  <!-- 浮動文字選取快捷列（反白選取英文單字或片段時顯示） -->
+  <div id="selectionFloatBar" class="selection-float-bar" role="toolbar" aria-label="選取文字快捷操作">
+    <button type="button" class="float-action-btn" id="floatTranslateBtn">譯</button>
+    <button type="button" class="float-action-btn" id="floatSpeakBtn">讀</button>
+  </div>
+
+  <!-- 設定抽屜 -->
+  <div id="settingsDrawer" class="drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <h2 id="settingsTitle">KZ翻譯 PWA 設定中心</h2>
+        <button type="button" class="btn btn-sm" id="closeSettingsBtn" aria-label="關閉設定">關閉</button>
+      </div>
+
+      <div class="drawer-body">
+        <!-- 語言設定（嚴格遵守規則 4，不含簡體中文） -->
+        <section class="settings-group">
+          <h3>語言設定</h3>
+          <div class="field-inline">
+            <div class="field">
+              <label for="cfgUserLang">使用者語言（解釋／目標語）</label>
+              <select id="cfgUserLang"></select>
+            </div>
+            <div class="field">
+              <label for="cfgLearningLang">學習語言（目標練習語）</label>
+              <select id="cfgLearningLang"></select>
+            </div>
+          </div>
+        </section>
+
+        <!-- AI 翻譯引擎與模型（嚴格遵守規則 3） -->
+        <section class="settings-group">
+          <h3>翻譯引擎與 AI 模型設定</h3>
+          <div class="field">
+            <label for="cfgEngine">預設翻譯引擎</label>
+            <select id="cfgEngine">
+              <option value="google">Google 免費端點（免金鑰）</option>
+              <option value="gemini">Google Gemini API（進階精準詞素拆解）</option>
+              <option value="openai">OpenAI / 相容 API</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="cfgGeminiModel">Google Gemini 模型</label>
+            <select id="cfgGeminiModel"></select>
+          </div>
+          <div class="field is-hidden" id="cfgGeminiCustomWrap">
+            <label for="cfgGeminiCustomModel">手動輸入自訂 Gemini 模型 ID</label>
+            <input type="text" id="cfgGeminiCustomModel" placeholder="例如：gemini-2.5-flash-lite">
+          </div>
+          <div class="field">
+            <label for="cfgGeminiApiKey">Google Gemini API Key（儲存在本機）</label>
+            <input type="password" id="cfgGeminiApiKey" placeholder="AIzaSy..." autocomplete="off">
+          </div>
+
+          <div class="field">
+            <label for="cfgOpenaiModel">OpenAI 模型</label>
+            <select id="cfgOpenaiModel"></select>
+          </div>
+          <div class="field is-hidden" id="cfgOpenaiCustomWrap">
+            <label for="cfgOpenaiCustomModel">手動輸入自訂 OpenAI 模型 ID</label>
+            <input type="text" id="cfgOpenaiCustomModel" placeholder="例如：gpt-4.1-nano">
+          </div>
+          <div class="field">
+            <label for="cfgOpenaiBaseUrl">OpenAI 相容 Base URL</label>
+            <input type="url" id="cfgOpenaiBaseUrl" placeholder="https://api.openai.com/v1">
+          </div>
+          <div class="field">
+            <label for="cfgOpenaiApiKey">OpenAI API Key（儲存在本機）</label>
+            <input type="password" id="cfgOpenaiApiKey" placeholder="sk-..." autocomplete="off">
+          </div>
+        </section>
+
+        <!-- Google 地端語音設定（嚴格遵守規則 2） -->
+        <section class="settings-group">
+          <h3>Google 地端自然語音發音</h3>
+          <div class="field">
+            <label for="cfgVoiceURI">語音引擎（自動優先選取 Google 地端語音）</label>
+            <select id="cfgVoiceURI"></select>
+            <div class="field-hint" id="voiceStatusHint">正在掃描本機 Google 語音引擎...</div>
+          </div>
+          <div class="field">
+            <label for="cfgTtsRate">朗讀語速</label>
+            <select id="cfgTtsRate">
+              <option value="1.1">1.1x（稍快）</option>
+              <option value="1.0">1.0x（標準）</option>
+              <option value="0.95">0.95x（清晰預設）</option>
+              <option value="0.85">0.85x（稍慢）</option>
+              <option value="0.75">0.75x（慢速學習）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>英文多口音朗讀選項</label>
+            <div>
+              <label class="checkbox-inline"><input type="checkbox" class="cfg-accent-chk" value="en-US">美式 (en-US)</label>
+              <label class="checkbox-inline"><input type="checkbox" class="cfg-accent-chk" value="en-GB">英式 (en-GB)</label>
+              <label class="checkbox-inline"><input type="checkbox" class="cfg-accent-chk" value="en-AU">澳洲 (en-AU)</label>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm" id="testVoiceBtn">試聽地端語音</button>
+        </section>
+
+        <!-- Gmail 草稿單字本同步 -->
+        <section class="settings-group">
+          <h3>Gmail 草稿單字本同步（選填）</h3>
+          <div class="field">
+            <label for="cfgGmailSubject">Gmail 草稿主旨</label>
+            <input type="text" id="cfgGmailSubject" placeholder="查詢">
+          </div>
+          <div class="field">
+            <label for="cfgGmailUrl">Google Apps Script Web App URL</label>
+            <input type="url" id="cfgGmailUrl" placeholder="https://script.google.com/macros/s/.../exec">
+            <div class="field-hint">可直接使用與 KZ翻譯 Chrome 擴充功能相同的 Apps Script 同步網址。</div>
+          </div>
+        </section>
+      </div>
+
+      <div class="drawer-foot">
+        <button type="button" class="btn" id="cancelSettingsBtn">取消</button>
+        <button type="button" class="btn btn-primary" id="saveSettingsBtn">儲存設定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 輕量提示吐司 -->
+  <div id="toastMsg" class="toast-msg" role="status" aria-live="polite"></div>
+
+  <script src="./morpheme-engine.js"></script>
+  <script src="./tts-engine.js"></script>
+  <script src="./translator-service.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

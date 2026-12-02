@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="KZ翻譯 PWA">
+  <rect x="28" y="28" width="456" height="456" rx="108" fill="#F8F7F4" stroke="#DCD9D2" stroke-width="10"/>
+  <rect x="72" y="144" width="104" height="224" fill="#C8151B"/>
+  <rect x="176" y="144" width="148" height="224" fill="#069EDF"/>
+  <rect x="324" y="144" width="116" height="224" fill="#2CA637"/>
+  <text x="256" y="310" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-weight="700" font-size="162" fill="#FFFFFF" letter-spacing="4">KZ</text>
+</svg>
