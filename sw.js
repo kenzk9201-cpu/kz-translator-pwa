@@ -1,9 +1,10 @@
 /**
  * sw.js - KZ翻譯 PWA Service Worker
- * 負責靜態核心資源的離線快取、版本自動清理與網路容錯回退。
+ * 採用「網路優先、離線回退快取」策略，確保線上更新與 Manifest 立即生效，同時保留完整離線開啟能力。
  */
 
-const CACHE_NAME = 'kz-translator-pwa-v1.0.2';
+const CACHE_PREFIX = 'kz-translator-pwa-';
+const CACHE_NAME = `${CACHE_PREFIX}v1.1.0`;
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -13,7 +14,6 @@ const CORE_ASSETS = [
   './translator-service.js',
   './app.js',
   './manifest.webmanifest',
-  './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png'
 ];
@@ -27,39 +27,48 @@ self.addEventListener('install', (event) => {
   );
 });
 
-// 啟用階段：移除過期快取版本並立即接管所有開啟分頁
+// 啟用階段：移除所有過期快取版本並立即接管開啟中的分頁
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
+        keys
+          .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME)
+          .map((k) => caches.delete(k))
       ))
       .then(() => self.clients.claim())
   );
 });
 
-// 攔截請求：同源靜態檔採 Stale-While-Revalidate，外部翻譯 API 直接走網路不攔截
+// 攔截請求：同源靜態資源採網路優先（離線自動回退快取），外部 API 直接走網路
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // 僅快取同源應用程式資源，避免快取外部翻譯端點或 API 金鑰請求
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const networkFetch = fetch(req)
-        .then((res) => {
-          if (res && res.status === 200 && res.type === 'basic') {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => cached);
-
-      return cached || networkFetch;
-    })
+    fetch(req)
+      .then((networkRes) => {
+        if (networkRes && networkRes.ok && networkRes.type === 'basic') {
+          const copy = networkRes.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+        }
+        return networkRes;
+      })
+      .catch(async () => {
+        const cached = await caches.match(req, { ignoreSearch: true });
+        if (cached) return cached;
+        if (req.mode === 'navigate') {
+          return caches.match('./index.html');
+        }
+        return new Response('離線狀態下無法取得此資源', {
+          status: 503,
+          statusText: 'Service Unavailable',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+      })
   );
 });

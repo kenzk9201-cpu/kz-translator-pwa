@@ -1,40 +1,33 @@
 {
-  "name": "KZ翻譯 PWA — 字首字根字尾翻譯與雙語閱讀",
+  "id": "./",
+  "name": "KZ翻譯 PWA",
   "short_name": "KZ翻譯",
   "description": "支援手動輸入、貼上文章選取即譯與字首(紅)／字根(藍)／字尾(綠)彩色拆解記憶卡的漸進式網頁翻譯應用。",
-  "start_url": "./index.html",
+  "lang": "zh-TW",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#F8F7F4",
+  "background_color": "#F6F5F1",
   "theme_color": "#1B2028",
-  "lang": "zh-TW",
   "icons": [
     {
       "src": "./icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
       "src": "./icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
-      "src": "./icons/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml"
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
-  ],
-  "share_target": {
-    "action": "./index.html",
-    "method": "GET",
-    "params": {
-      "title": "share_title",
-      "text": "q",
-      "url": "share_url"
-    }
-  }
+  ]
 }

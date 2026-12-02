@@ -644,25 +644,22 @@
   }
 
   /**
-   * 註冊 PWA Service Worker 與安裝提示
+   * 註冊 PWA Service Worker（不攔截 beforeinstallprompt，避免干擾 Chrome 網址列原生「安裝」按鈕）
    */
   function initPwaLifecycle() {
     if ('serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:')) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
     }
 
-    window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault();
-      deferredInstallPrompt = e;
-      el.installPwaBtn.classList.remove('is-hidden');
-    });
-
-    el.installPwaBtn.addEventListener('click', async () => {
-      if (!deferredInstallPrompt) return;
-      deferredInstallPrompt.prompt();
-      await deferredInstallPrompt.userChoice;
-      deferredInstallPrompt = null;
+    // 隱藏冗餘頁內安裝鈕，統一由瀏覽器網址列原生「安裝」按鈕觸發，確保跨版 Chrome 穩定彈出安裝視窗
+    if (el.installPwaBtn) {
       el.installPwaBtn.classList.add('is-hidden');
+    }
+
+    window.addEventListener('appinstalled', () => {
+      showToast('已成功安裝 KZ翻譯 PWA！');
     });
   }
 
