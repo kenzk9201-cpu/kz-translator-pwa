@@ -4,16 +4,16 @@
  */
 
 const CACHE_PREFIX = 'kz-translator-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v1.1.0`;
+const CACHE_NAME = `${CACHE_PREFIX}v1.2.0`;
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './morpheme-engine.js',
-  './tts-engine.js',
-  './translator-service.js',
-  './app.js',
-  './manifest.webmanifest',
+  './styles.css?v=2',
+  './morpheme-engine.js?v=2',
+  './tts-engine.js?v=2',
+  './translator-service.js?v=2',
+  './app.js?v=2',
+  './manifest.webmanifest?v=2',
   './icons/icon-192.png',
   './icons/icon-512.png'
 ];

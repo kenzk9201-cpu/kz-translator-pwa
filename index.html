@@ -2,14 +2,17 @@
 <html lang="zh-TW">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="KZ翻譯">
   <meta name="theme-color" content="#1B2028">
   <meta name="description" content="KZ翻譯 PWA：自由輸入或貼上文章選取翻譯，並以紅/藍/綠彩色拆解英文單字字首、字根、字尾與記憶技巧。">
   <title>KZ翻譯 PWA — 字首字根字尾翻譯與雙語閱讀</title>
-  <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
-  <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="manifest" href="./manifest.webmanifest?v=2">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css?v=2">
 </head>
 <body>
   <!-- 頂部導覽列 -->
@@ -251,9 +254,9 @@
   <!-- 輕量提示吐司 -->
   <div id="toastMsg" class="toast-msg" role="status" aria-live="polite"></div>
 
-  <script src="./morpheme-engine.js"></script>
-  <script src="./tts-engine.js"></script>
-  <script src="./translator-service.js"></script>
-  <script src="./app.js"></script>
+  <script src="./morpheme-engine.js?v=2"></script>
+  <script src="./tts-engine.js?v=2"></script>
+  <script src="./translator-service.js?v=2"></script>
+  <script src="./app.js?v=2"></script>
 </body>
 </html>
