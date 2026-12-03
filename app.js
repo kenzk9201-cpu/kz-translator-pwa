@@ -84,17 +84,45 @@
   }
 
   /**
-   * 產生精準還原參考圖樣式之「字首(紅)／字根(藍)／字尾(綠)」HTML 區塊
+   * 計算各詞素對應色票後綴；多字根單字依序輪替 root / root-2 / root-3 / root-4 以不同顏色區分
+   */
+  function buildSegmentStyleKeys(segments) {
+    let rootOrder = 0;
+    return segments.map((seg) => {
+      if (seg.role === 'prefix') return 'prefix';
+      if (seg.role === 'suffix') return 'suffix';
+      const variant = rootOrder % 4;
+      rootOrder += 1;
+      return variant === 0 ? 'root' : `root-${variant + 1}`;
+    });
+  }
+
+  /**
+   * 依據記憶技巧高亮詞素比對對應色票，使提示字顏色與單字色塊一致
+   */
+  function resolveTipStyleKey(tipHighlight, segments, styleKeys) {
+    const role = tipHighlight?.role || 'root';
+    if (role === 'prefix') return 'prefix';
+    if (role === 'suffix') return 'suffix';
+    const normTip = String(tipHighlight?.text || '').replace(/^-+|-+$/g, '').trim().toLowerCase();
+    if (normTip) {
+      const idx = segments.findIndex(
+        (seg) => seg.role === 'root' && String(seg.text || '').trim().toLowerCase() === normTip
+      );
+      if (idx >= 0 && styleKeys[idx]) return styleKeys[idx];
+    }
+    return 'root';
+  }
+
+  /**
+   * 產生精準還原參考圖樣式之「字首(紅)／字根(多色區分)／字尾(綠)」HTML 區塊
    */
   function renderMorphemeEntryHtml(card) {
     const morph = card.morpheme;
     const segments = morph?.segments || [{ text: card.text, role: 'root', meaning: '' }];
-    const badgeHtml = segments.map((seg) => {
-      const roleClass = seg.role === 'prefix'
-        ? 'morph-seg--prefix'
-        : seg.role === 'suffix'
-          ? 'morph-seg--suffix'
-          : 'morph-seg--root';
+    const styleKeys = buildSegmentStyleKeys(segments);
+    const badgeHtml = segments.map((seg, idx) => {
+      const roleClass = `morph-seg--${styleKeys[idx]}`;
       const title = seg.role === 'prefix' ? `字首：${seg.meaning || seg.text}`
         : seg.role === 'suffix' ? `字尾：${seg.meaning || seg.text}`
         : `字根：${seg.meaning || seg.text}`;
@@ -111,15 +139,10 @@
 
     let tipHtml = '';
     if (morph?.tipHighlight || morph?.tipBody) {
-      const keyRole = morph.tipHighlight?.role || 'root';
-      const keyClass = keyRole === 'prefix'
-        ? 'morph-tip-key--prefix'
-        : keyRole === 'suffix'
-          ? 'morph-tip-key--suffix'
-          : 'morph-tip-key--root';
+      const keyStyle = resolveTipStyleKey(morph.tipHighlight, segments, styleKeys);
       tipHtml = `<div class="morph-entry-tip">` +
         `<span class="morph-tip-pill">記憶技巧</span>` +
-        `<span><span class="morph-tip-key ${keyClass}">${Svc.escapeHtml(morph.tipHighlight?.text || '')}</span>${Svc.escapeHtml(morph.tipBody || '')}</span>` +
+        `<span><span class="morph-tip-key morph-tip-key--${keyStyle}">${Svc.escapeHtml(morph.tipHighlight?.text || '')}</span>${Svc.escapeHtml(morph.tipBody || '')}</span>` +
         `</div>`;
     }
 
@@ -151,10 +174,11 @@
   function renderFullWordCard(container, card) {
     const isSaved = wordbook.some((w) => w.text.toLowerCase() === card.text.toLowerCase());
     const segments = card.morpheme?.segments || [];
+    const styleKeys = buildSegmentStyleKeys(segments);
     const breakdownHtml = segments.length > 0
-      ? `<div class="morph-breakdown-row">${segments.map((s) => {
+      ? `<div class="morph-breakdown-row">${segments.map((s, idx) => {
           const roleText = s.role === 'prefix' ? '字首' : s.role === 'suffix' ? '字尾' : '字根';
-          const roleCls = `morph-detail-role--${s.role}`;
+          const roleCls = `morph-detail-role--${styleKeys[idx]}`;
           return `<span class="morph-detail-chip"><span class="morph-detail-role ${roleCls}">${roleText}</span><strong>${Svc.escapeHtml(s.text)}</strong><span>${Svc.escapeHtml(s.meaning || '詞幹')}</span></span>`;
         }).join('')}</div>`
       : '';
