@@ -740,7 +740,7 @@
 }`;
 
   /**
-   * 同步單字卡至 Google Docs（預設文件名稱：「單字卡」，可於設定中自行調整）
+   * 同步單字卡至 Google Docs（與 Smart Screen OCR / 桌面版共用標準單字卡格式：mode / morphemes / memoryTip / examples / sourceText / savedAt）
    */
   async function syncCardToGoogleDocs(card, settings) {
     const url = String(settings.googleDocsWebAppUrl || settings.gmailWebAppUrl || '').trim();
@@ -748,25 +748,61 @@
     if (!url.startsWith('https://script.google.com/macros/s/')) {
       throw new Error('請先於設定中填寫有效的 Google Apps Script Web App URL');
     }
-    const savedAt = new Date().toLocaleString('zh-TW', { hour12: false });
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const savedAt = `${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const word = String(card?.text || card?.word || '').trim();
+    const translation = String(card?.translation || card?.meaning || '').trim();
+    const examples = Array.isArray(card?.examples)
+      ? card.examples.filter((ex) => ex && (ex.en || ex.zh)).slice(0, 2)
+      : [];
+    const rawSegments = Array.isArray(card?.morpheme?.segments) && card.morpheme.segments.length > 0
+      ? card.morpheme.segments
+      : null;
+    const morphemes = Array.isArray(card?.morphemes) && card.morphemes.length > 0
+      ? card.morphemes
+      : (rawSegments
+          ? rawSegments.map((s) => ({
+              type: s.role === 'prefix' ? 'prefix' : s.role === 'suffix' ? 'suffix' : 'root',
+              label: s.role === 'prefix' ? '字首' : s.role === 'suffix' ? '字尾' : '字根',
+              part: String(s.text || '').trim(),
+              meaning: String(s.meaning || '核心字幹').trim()
+            }))
+          : (word ? [{ type: 'root', label: '字根', part: word, meaning: '核心字幹' }] : []));
+    const tipHighlight = card?.morpheme?.tipHighlight?.text ? String(card.morpheme.tipHighlight.text) : '';
+    const tipBody = card?.morpheme?.tipBody ? String(card.morpheme.tipBody) : '';
+    const memoryTip = String(card?.memoryTip || `${tipHighlight}${tipBody}`).trim();
+    const isWordMode = card?.mode === 'word'
+      || card?.displayMode === 'english_morpheme'
+      || Boolean(rawSegments)
+      || (Boolean(word) && word.length <= 48 && !/[\r\n。！？!?]/.test(word) && (Boolean(card?.phonetic) || examples.length > 0));
 
     const res = await fetchWithTimeout(url, {
       method: 'POST',
       redirect: 'follow',
       credentials: 'omit',
       body: JSON.stringify({
-        target: 'google_docs',
         docName,
-        card: {
-          word: card.text,
-          displayMode: card.displayMode || (card.morpheme ? 'english_morpheme' : 'normal'),
-          phonetic: card.phonetic || '',
-          pos: card.pos || '',
-          translation: card.translation || '',
-          morpheme: card.morpheme || null,
-          examples: card.examples || [],
-          savedAt
-        }
+        sourceText: word,
+        savedAt,
+        card: isWordMode
+          ? {
+              mode: 'word',
+              word,
+              phonetic: String(card?.phonetic || '').trim(),
+              pos: String(card?.pos || '').trim(),
+              meaning: translation,
+              translation,
+              memoryTip,
+              morphemes,
+              examples
+            }
+          : {
+              mode: 'sentence',
+              word,
+              translation,
+              examples
+            }
       })
     }, 30000);
 
