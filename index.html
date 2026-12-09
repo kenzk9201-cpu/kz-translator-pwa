@@ -229,17 +229,22 @@
           <button type="button" class="btn btn-sm" id="testVoiceBtn">試聽地端語音</button>
         </section>
 
-        <!-- Gmail 草稿單字本同步 -->
+        <!-- Google Docs 單字卡同步 -->
         <section class="settings-group">
-          <h3>Gmail 草稿單字本同步（選填）</h3>
+          <h3>Google Docs 單字卡同步（選填）</h3>
           <div class="field">
-            <label for="cfgGmailSubject">Gmail 草稿主旨</label>
-            <input type="text" id="cfgGmailSubject" placeholder="查詢">
+            <label for="cfgGoogleDocName">Google Docs 預設文件名稱</label>
+            <input type="text" id="cfgGoogleDocName" placeholder="單字卡">
+            <div class="field-hint">預設寫入 Google 雲端硬碟「單字卡」文件（找不到時自動建立），可自行調整名稱。</div>
           </div>
           <div class="field">
-            <label for="cfgGmailUrl">Google Apps Script Web App URL</label>
-            <input type="url" id="cfgGmailUrl" placeholder="https://script.google.com/macros/s/.../exec">
-            <div class="field-hint">可直接使用與 KZ翻譯 Chrome 擴充功能相同的 Apps Script 同步網址。</div>
+            <label for="cfgGoogleDocsUrl">Google Apps Script Web App URL</label>
+            <input type="url" id="cfgGoogleDocsUrl" placeholder="https://script.google.com/macros/s/.../exec">
+            <div class="field-hint">可與 KZ翻譯 桌面版／Chrome 擴充功能共用同一個 Google Docs Apps Script 同步網址。</div>
+          </div>
+          <div class="field" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="testGoogleDocsBtn">測試寫入 Google Docs</button>
+            <button type="button" class="btn btn-sm" id="copyGasCodeBtn">複製 Google Docs Apps Script 程式碼</button>
           </div>
         </section>
       </div>
@@ -256,7 +261,7 @@
 
   <script src="./morpheme-engine.js?v=2"></script>
   <script src="./tts-engine.js?v=2"></script>
-  <script src="./translator-service.js?v=3"></script>
-  <script src="./app.js?v=3"></script>
+  <script src="./translator-service.js?v=4"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>

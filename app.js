@@ -71,8 +71,10 @@
     voiceStatusHint: document.getElementById('voiceStatusHint'),
     cfgTtsRate: document.getElementById('cfgTtsRate'),
     testVoiceBtn: document.getElementById('testVoiceBtn'),
-    cfgGmailSubject: document.getElementById('cfgGmailSubject'),
-    cfgGmailUrl: document.getElementById('cfgGmailUrl'),
+    cfgGoogleDocName: document.getElementById('cfgGoogleDocName'),
+    cfgGoogleDocsUrl: document.getElementById('cfgGoogleDocsUrl'),
+    testGoogleDocsBtn: document.getElementById('testGoogleDocsBtn'),
+    copyGasCodeBtn: document.getElementById('copyGasCodeBtn'),
     toastMsg: document.getElementById('toastMsg')
   };
 
@@ -220,7 +222,7 @@
           <div class="toolbar-group">
             <button type="button" class="btn btn-sm js-copy-card">複製單字卡</button>
             <button type="button" class="btn btn-sm ${isSaved ? '' : 'btn-primary'} js-save-wordbook">${isSaved ? '已收藏於單字本' : '收藏單字本'}</button>
-            <button type="button" class="btn btn-sm js-sync-gmail">同步 Gmail 草稿</button>
+            <button type="button" class="btn btn-sm js-sync-gdocs">存入 Google Docs</button>
           </div>
         </div>
         ${examplesHtml}
@@ -252,18 +254,18 @@
       evt.currentTarget.classList.toggle('btn-primary', !savedNow);
     });
 
-    container.querySelector('.js-sync-gmail')?.addEventListener('click', async (evt) => {
+    container.querySelector('.js-sync-gdocs')?.addEventListener('click', async (evt) => {
       const btn = evt.currentTarget;
       btn.disabled = true;
-      btn.textContent = '同步中...';
+      btn.textContent = '存入中...';
       try {
-        await Svc.syncCardToGmailDraft(card, settings);
-        showToast(`已同步至 Gmail 草稿「${settings.gmailDraftSubject || '查詢'}」`);
+        const res = await Svc.syncCardToGoogleDocs(card, settings);
+        showToast(`已存入 Google Docs「${res.docName || settings.googleDocName || '單字卡'}」`);
       } catch (err) {
-        showToast(err.message || 'Gmail 同步失敗');
+        showToast(err.message || 'Google Docs 同步失敗');
       } finally {
         btn.disabled = false;
-        btn.textContent = '同步 Gmail 草稿';
+        btn.textContent = '存入 Google Docs';
       }
     });
   }
@@ -625,8 +627,8 @@
     el.cfgOpenaiBaseUrl.value = settings.openaiBaseUrl || 'https://api.openai.com/v1';
     el.cfgOpenaiApiKey.value = settings.openaiApiKey || '';
     el.cfgTtsRate.value = String(settings.ttsRate || 0.95);
-    el.cfgGmailSubject.value = settings.gmailDraftSubject || '查詢';
-    el.cfgGmailUrl.value = settings.gmailWebAppUrl || '';
+    el.cfgGoogleDocName.value = settings.googleDocName || '單字卡';
+    el.cfgGoogleDocsUrl.value = settings.googleDocsWebAppUrl || settings.gmailWebAppUrl || '';
 
     document.querySelectorAll('.cfg-accent-chk').forEach((chk) => {
       chk.checked = (settings.multiEnglishAccents || ['en-US']).includes(chk.value);
@@ -868,12 +870,55 @@
         ttsRate: Number(el.cfgTtsRate.value || 0.95),
         selectedVoiceURI: el.cfgVoiceURI.value,
         multiEnglishAccents: checkedAccents.length > 0 ? checkedAccents : ['en-US'],
-        gmailDraftSubject: el.cfgGmailSubject.value.trim() || '查詢',
-        gmailWebAppUrl: el.cfgGmailUrl.value.trim()
+        googleDocName: el.cfgGoogleDocName.value.trim() || '單字卡',
+        googleDocsWebAppUrl: el.cfgGoogleDocsUrl.value.trim(),
+        gmailWebAppUrl: el.cfgGoogleDocsUrl.value.trim()
       });
       updateEngineBadge();
       closeSettingsDrawer();
       showToast('設定已儲存於本機');
+    });
+
+    el.testGoogleDocsBtn?.addEventListener('click', async () => {
+      el.testGoogleDocsBtn.disabled = true;
+      el.testGoogleDocsBtn.textContent = '寫入測試中...';
+      try {
+        const docName = el.cfgGoogleDocName.value.trim() || '單字卡';
+        const res = await Svc.syncCardToGoogleDocs(
+          {
+            text: 'incredible',
+            displayMode: 'english_morpheme',
+            phonetic: '[ɪnˋkrɛdəb!]',
+            pos: 'adj.',
+            translation: '不可信的；無法相信的（KZ翻譯 PWA 連線測試）',
+            morpheme: {
+              segments: [
+                { text: 'in', role: 'prefix' },
+                { text: 'cred', role: 'root' },
+                { text: 'ible', role: 'suffix' }
+              ],
+              tipHighlight: { text: 'cred', role: 'root' },
+              tipBody: ' = 相信（credit 信用）'
+            },
+            examples: [{ en: 'This app is incredible.', zh: '這個應用非常出色。' }]
+          },
+          {
+            googleDocName: docName,
+            googleDocsWebAppUrl: el.cfgGoogleDocsUrl.value.trim()
+          }
+        );
+        showToast(`測試寫入 Google Docs「${res.docName || docName}」成功！`);
+      } catch (err) {
+        showToast(`測試失敗：${err.message || err}`);
+      } finally {
+        el.testGoogleDocsBtn.disabled = false;
+        el.testGoogleDocsBtn.textContent = '測試寫入 Google Docs';
+      }
+    });
+
+    el.copyGasCodeBtn?.addEventListener('click', async () => {
+      await copyText(Svc.GOOGLE_DOCS_GAS_CODE);
+      showToast('已複製 Google Docs Apps Script 程式碼！');
     });
 
     // 支援 PWA Share Target 網址參數 (?q=incredible)

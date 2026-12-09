@@ -67,6 +67,8 @@
     selectedVoiceURI: '',
     multiEnglishAccents: ['en-US'],
     multiAccentMode: 'buttons',
+    googleDocName: '單字卡',
+    googleDocsWebAppUrl: '',
     gmailDraftSubject: '查詢',
     gmailWebAppUrl: ''
   };
@@ -79,7 +81,14 @@
       const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
       if (!raw) return { ...DEFAULT_SETTINGS };
       const parsed = JSON.parse(raw);
-      return { ...DEFAULT_SETTINGS, ...parsed };
+      const merged = { ...DEFAULT_SETTINGS, ...parsed };
+      if (!merged.googleDocsWebAppUrl && parsed.gmailWebAppUrl) {
+        merged.googleDocsWebAppUrl = String(parsed.gmailWebAppUrl).trim();
+      }
+      if (!merged.googleDocName || !String(merged.googleDocName).trim()) {
+        merged.googleDocName = '單字卡';
+      }
+      return merged;
     } catch (_) {
       return { ...DEFAULT_SETTINGS };
     }
@@ -573,59 +582,201 @@
     return await translateBatchGoogle(paragraphs, settings.userLang);
   }
 
+  // Google Docs 單字卡同步用 Apps Script 範本（與桌面版／Chrome 擴充功能完全一致）
+  const GOOGLE_DOCS_GAS_CODE = `function doPost(e) {
+  var lock = LockService.getUserLock();
+  lock.waitLock(20000);
+  try {
+    var payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var docName = String(payload.docName || payload.subject || '單字卡').trim() || '單字卡';
+    var card = payload.card || {};
+    var props = PropertiesService.getUserProperties();
+    var docIdKey = 'KZ_GDOC_ID_' + docName;
+    var countKey = 'KZ_GDOC_COUNT_' + docName;
+    var doc = null;
+    var createdNew = false;
+    var cachedId = props.getProperty(docIdKey);
+    if (cachedId) {
+      try {
+        var cachedFile = DriveApp.getFileById(cachedId);
+        if (cachedFile && !cachedFile.isTrashed() && String(cachedFile.getName()).trim() === docName) {
+          doc = DocumentApp.openById(cachedId);
+        }
+      } catch (_) { doc = null; }
+    }
+    if (!doc) {
+      var files = DriveApp.getFilesByName(docName);
+      while (files.hasNext()) {
+        var f = files.next();
+        if (!f.isTrashed() && f.getMimeType() === MimeType.GOOGLE_DOCS) {
+          doc = DocumentApp.openById(f.getId());
+          break;
+        }
+      }
+    }
+    if (!doc) {
+      doc = DocumentApp.create(docName);
+      createdNew = true;
+    }
+    props.setProperty(docIdKey, doc.getId());
+    var body = doc.getBody();
+    var prevCount = createdNew ? 0 : (parseInt(props.getProperty(countKey) || '0', 10) || 0);
+    var totalCount = prevCount + 1;
+    props.setProperty(countKey, String(totalCount));
+    var HEADER_MARKER = 'KZ翻譯 - 單字卡收藏';
+    var firstText = body.getNumChildren() > 0 && body.getChild(0).getType() === DocumentApp.ElementType.PARAGRAPH
+      ? body.getChild(0).asParagraph().getText() : '';
+    if (firstText.indexOf(HEADER_MARKER) !== 0) {
+      var titlePara = body.insertParagraph(0, HEADER_MARKER + '（' + docName + '）');
+      titlePara.setHeading(DocumentApp.ParagraphHeading.HEADING1);
+      titlePara.setSpacingAfter(4);
+      titlePara.editAsText().setForegroundColor('#1E293B');
+      var subPara = body.insertParagraph(1, '累計收藏 ' + totalCount + ' 張單字卡 · 最新單字顯示於最上方');
+      subPara.setSpacingAfter(10);
+      var sTxt = subPara.editAsText();
+      sTxt.setFontSize(9.5);
+      sTxt.setForegroundColor('#64748B');
+    } else if (body.getNumChildren() > 1 && body.getChild(1).getType() === DocumentApp.ElementType.PARAGRAPH) {
+      var existingSub = body.getChild(1).asParagraph();
+      existingSub.setText('累計收藏 ' + totalCount + ' 張單字卡 · 最新單字顯示於最上方');
+      var esTxt = existingSub.editAsText();
+      esTxt.setFontSize(9.5);
+      esTxt.setForegroundColor('#64748B');
+    }
+    var insertIdx = Math.min(2, body.getNumChildren());
+    var spacer = body.insertParagraph(insertIdx, '');
+    spacer.setSpacingBefore(0);
+    spacer.setSpacingAfter(6);
+    spacer.editAsText().setFontSize(4);
+    var table = body.insertTable(insertIdx, [['']]);
+    table.setBorderColor('#D6D3CD');
+    table.setBorderWidth(1);
+    var cell = table.getCell(0, 0);
+    cell.setBackgroundColor('#FFFFFF');
+    cell.setPaddingTop(8);
+    cell.setPaddingBottom(8);
+    cell.setPaddingLeft(12);
+    cell.setPaddingRight(12);
+    var headPara = cell.getChild(0).asParagraph();
+    headPara.setSpacingBefore(0);
+    headPara.setSpacingAfter(4);
+    var rootPalette = ['#069EDF', '#D67208', '#7E3F98', '#0E5A8A'];
+    var rootOrder = 0;
+    var segments = (card.displayMode === 'english_morpheme' && card.morpheme && Array.isArray(card.morpheme.segments) && card.morpheme.segments.length > 0)
+      ? card.morpheme.segments : null;
+    if (segments) {
+      for (var sIdx = 0; sIdx < segments.length; sIdx++) {
+        var seg = segments[sIdx];
+        var segText = String(seg.text || '');
+        if (!segText) continue;
+        var bg = seg.role === 'prefix' ? '#C8151B' : (seg.role === 'suffix' ? '#2CA637' : rootPalette[(rootOrder++) % rootPalette.length]);
+        var tSeg = headPara.appendText(' ' + segText + ' ');
+        tSeg.setBold(true);
+        tSeg.setFontSize(12.5);
+        tSeg.setForegroundColor('#FFFFFF');
+        tSeg.setBackgroundColor(bg);
+      }
+    } else {
+      var tWord = headPara.appendText(String(card.word || ''));
+      tWord.setBold(true);
+      tWord.setFontSize(13);
+      tWord.setForegroundColor('#0F172A');
+      tWord.setBackgroundColor(null);
+    }
+    if (card.phonetic) {
+      var tPh = headPara.appendText('  ' + String(card.phonetic));
+      tPh.setBold(false); tPh.setFontSize(10); tPh.setForegroundColor('#475569'); tPh.setBackgroundColor(null);
+    }
+    if (card.pos) {
+      var tPos = headPara.appendText('  ' + String(card.pos));
+      tPos.setBold(false); tPos.setItalic(true); tPos.setFontSize(10); tPos.setForegroundColor('#64748B'); tPos.setBackgroundColor(null);
+    }
+    if (card.translation) {
+      var tTr = headPara.appendText('   ' + String(card.translation));
+      tTr.setBold(true); tTr.setItalic(false); tTr.setFontSize(11); tTr.setForegroundColor('#0F172A'); tTr.setBackgroundColor(null);
+    }
+    if (card.morpheme && card.morpheme.tipBody) {
+      var tipPara = cell.appendParagraph('');
+      tipPara.setSpacingBefore(2); tipPara.setSpacingAfter(4);
+      var tBadge = tipPara.appendText(' 記憶技巧 ');
+      tBadge.setBold(true); tBadge.setFontSize(9); tBadge.setForegroundColor('#FFFFFF'); tBadge.setBackgroundColor('#A59789');
+      var tipHighlight = card.morpheme.tipHighlight && card.morpheme.tipHighlight.text ? String(card.morpheme.tipHighlight.text) : '';
+      if (tipHighlight) {
+        var tHl = tipPara.appendText('  ' + tipHighlight);
+        tHl.setBold(true); tHl.setFontSize(10); tHl.setForegroundColor('#0F172A'); tHl.setBackgroundColor(null);
+      }
+      var tBody = tipPara.appendText((tipHighlight ? '' : '  ') + String(card.morpheme.tipBody));
+      tBody.setBold(false); tBody.setFontSize(10); tBody.setForegroundColor('#334155'); tBody.setBackgroundColor(null);
+    }
+    var examples = Array.isArray(card.examples) ? card.examples : [];
+    for (var i = 0; i < examples.length; i++) {
+      var ex = examples[i] || {};
+      if (!ex.en && !ex.zh) continue;
+      var exPara = cell.appendParagraph('');
+      exPara.setSpacingBefore(2); exPara.setSpacingAfter(2);
+      if (ex.en) {
+        var tEn = exPara.appendText((i + 1) + '. ' + String(ex.en));
+        tEn.setFontSize(10); tEn.setForegroundColor('#0F172A'); tEn.setBackgroundColor(null);
+      }
+      if (ex.zh) {
+        var tZh = exPara.appendText((ex.en ? '\\n    ' : '') + String(ex.zh));
+        tZh.setFontSize(9.5); tZh.setForegroundColor('#64748B'); tZh.setBackgroundColor(null);
+      }
+    }
+    var savedAt = String(card.savedAt || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy/MM/dd HH:mm:ss'));
+    var timePara = cell.appendParagraph(savedAt);
+    timePara.setSpacingBefore(3); timePara.setSpacingAfter(0);
+    var tTime = timePara.editAsText();
+    tTime.setFontSize(8.5); tTime.setForegroundColor('#94A3B8');
+    doc.saveAndClose();
+    return ContentService.createTextOutput(JSON.stringify({
+      success: true, status: createdNew ? 'created' : 'appended', docName: docName, docId: doc.getId(), docUrl: doc.getUrl(), totalCount: totalCount
+    })).setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ success: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    lock.releaseLock();
+  }
+}`;
+
   /**
-   * 同步單字卡至 Gmail 草稿（與 KZ翻譯 Chrome 擴充功能 Apps Script 100% 相容）
+   * 同步單字卡至 Google Docs（預設文件名稱：「單字卡」，可於設定中自行調整）
    */
-  async function syncCardToGmailDraft(card, settings) {
-    const url = (settings.gmailWebAppUrl || '').trim();
-    const subject = (settings.gmailDraftSubject || '查詢').trim() || '查詢';
+  async function syncCardToGoogleDocs(card, settings) {
+    const url = String(settings.googleDocsWebAppUrl || settings.gmailWebAppUrl || '').trim();
+    const docName = String(settings.googleDocName || '單字卡').trim() || '單字卡';
     if (!url.startsWith('https://script.google.com/macros/s/')) {
       throw new Error('請先於設定中填寫有效的 Google Apps Script Web App URL');
     }
     const savedAt = new Date().toLocaleString('zh-TW', { hour12: false });
-    // 多字根單字依序使用不同色票（天藍／琥珀橘／紫羅蘭／深海軍藍）以清楚區分
-    const rootPalette = ['#069EDF', '#D67208', '#7E3F98', '#0E5A8A'];
-    let rootOrder = 0;
-    const segHtml = Array.isArray(card.morpheme?.segments)
-      ? card.morpheme.segments.map((s) => {
-          const bg = s.role === 'prefix'
-            ? '#C8151B'
-            : s.role === 'suffix'
-              ? '#2CA637'
-              : rootPalette[(rootOrder++) % rootPalette.length];
-          return `<span style="background:${bg};color:#fff;padding:2px 6px;font-weight:700;display:inline-block;">${escapeHtml(s.text)}</span>`;
-        }).join('')
-      : `<strong style="font-size:16px;">${escapeHtml(card.text)}</strong>`;
-
-    const cardHtml = `<div style="font-family:system-ui,sans-serif;background:#fff;border:1px solid #d6d3cd;border-radius:8px;padding:12px 14px;margin-bottom:10px;max-width:640px;">` +
-      `<div style="margin-bottom:6px;">${segHtml} <span style="color:#475569;margin-left:8px;">${escapeHtml(card.phonetic || '')}</span> <i>${escapeHtml(card.pos || '')}</i> <strong>${escapeHtml(card.translation || '')}</strong></div>` +
-      (card.morpheme?.tipBody ? `<div style="font-size:13px;color:#334155;"><span style="background:#A59789;color:#fff;border-radius:99px;padding:1px 8px;font-size:11px;margin-right:6px;">記憶技巧</span>${escapeHtml(card.morpheme.tipHighlight?.text || '')}${escapeHtml(card.morpheme.tipBody)}</div>` : '') +
-      `<div style="font-size:11px;color:#94a3b8;margin-top:6px;">${savedAt}</div></div>`;
 
     const res = await fetchWithTimeout(url, {
       method: 'POST',
       redirect: 'follow',
       credentials: 'omit',
       body: JSON.stringify({
-        subject,
+        target: 'google_docs',
+        docName,
         card: {
           word: card.text,
+          displayMode: card.displayMode || (card.morpheme ? 'english_morpheme' : 'normal'),
           phonetic: card.phonetic || '',
+          pos: card.pos || '',
           translation: card.translation || '',
+          morpheme: card.morpheme || null,
           examples: card.examples || [],
           savedAt
-        },
-        cardHtml
+        }
       })
-    }, 15000);
+    }, 30000);
 
     const raw = await res.text();
     let data = null;
     try { data = JSON.parse(raw); } catch (_) {}
     if (!data || !data.success) {
-      throw new Error(data?.error || 'Gmail 草稿同步失敗，請檢查 Apps Script 部署權限');
+      throw new Error(data?.error || 'Google Docs 同步失敗，請檢查 Apps Script 部署權限');
     }
-    return data;
+    return { ...data, docName: data.docName || docName };
   }
 
   function escapeHtml(s) {
@@ -650,7 +801,9 @@
     getEffectiveOpenAIModel,
     lookupText,
     translateParagraphs,
-    syncCardToGmailDraft,
+    GOOGLE_DOCS_GAS_CODE,
+    syncCardToGoogleDocs,
+    syncCardToGmailDraft: syncCardToGoogleDocs,
     escapeHtml
   };
 })();
