@@ -254,15 +254,21 @@
         }
       }
 
-      // 擷取 Google 詞性字典（gData[1]）
+      // 擷取 Google 詞性字典（gData[1]），保留多詞性（如 n./pron./adv.）避免僅顯示單一詞性造成誤解
+      const collectedPosList = [];
       if (Array.isArray(gData?.[1])) {
-        for (const entry of gData[1].slice(0, 3)) {
+        for (const entry of gData[1].slice(0, 4)) {
           const entryPos = formatPosAbbrev(entry?.[0] || '');
           const terms = Array.isArray(entry?.[1]) ? entry[1].slice(0, 4).join('；') : '';
+          if (entryPos && !collectedPosList.includes(entryPos)) {
+            collectedPosList.push(entryPos);
+          }
           if (entryPos && terms) {
-            if (!pos) pos = entryPos;
             extraPosMeanings.push(`${entryPos} ${terms}`);
           }
+        }
+        if (!curated && collectedPosList.length > 0) {
+          pos = collectedPosList.slice(0, 3).join('/');
         }
         if (!curated && extraPosMeanings.length > 0 && isWord) {
           const primaryTerms = Array.isArray(gData[1][0]?.[1]) ? gData[1][0][1].slice(0, 3).join('；') : '';

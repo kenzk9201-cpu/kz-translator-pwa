@@ -368,6 +368,17 @@
       ],
       tipHighlight: { text: 'tele-', role: 'prefix' },
       tipBody: '＝遠距離，tele-com-munic-ation 表示「遠距離的通訊交流、電信」。'
+    },
+    plenty: {
+      phonetic: '[ˋplɛntɪ]',
+      pos: 'n./pron./adv.',
+      zh: '豐富；大量；足夠；充分地',
+      segments: [
+        { text: 'plen', role: 'root', meaning: '滿、充裕' },
+        { text: 'ty', role: 'suffix', meaning: '名詞字尾（狀態／性質）' }
+      ],
+      tipHighlight: { text: 'plen', role: 'root' },
+      tipBody: '＝滿、充裕，-ty＝名詞字尾，plen-ty 本義為「充裕、大量 (n.)」，亦延伸作代名詞與副詞「足夠、非常」。'
     }
   };
 
@@ -483,8 +494,17 @@
     depend: '依靠', appear: '出現', connect: '連接', estimate: '估計',
     forget: '忘記', regret: '後悔', prefer: '偏好', refer: '提及、參考',
     control: '控制', travel: '旅行', profit: '獲利', limit: '限制',
-    benefit: '益處', commit: '承諾、投入', admit: '承認、准許', permit: '允許'
+    benefit: '益處', commit: '承諾、投入', admit: '承認、准許', permit: '允許',
+    plen: '滿、充裕'
   };
+
+  // 非名詞字尾 -ty 防誤拆清單（多為形容詞字尾 -y 或數字詞，避免誤標為名詞字尾）
+  const NO_TY_NOUN_WORDS = new Set([
+    'empty', 'dirty', 'pretty', 'guilty', 'salty', 'tasty', 'mighty', 'nasty',
+    'rusty', 'dusty', 'misty', 'frosty', 'thirsty', 'crafty', 'lofty', 'hefty',
+    'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety',
+    'party', 'fatty', 'witty', 'petty', 'chatty', 'gritty', 'nutty', 'shifty', 'nifty'
+  ]);
 
   // 不適合拆解字首的短單字白名單（避免誤把 inch 拆成 in + ch）
   const NO_PREFIX_WORDS = new Set([
@@ -616,7 +636,13 @@
       }
     }
 
-    // 3b. 嘗試匹配字尾（最多 2 層，例如 nation + al + ly）
+    // 3b. 嘗試匹配字尾（最多 2 層，並結合已知詞性交叉驗證，避免非名詞誤拆 -ty/-er/-or）
+    const knownPosRaw = String(externalData?.pos || '').toLowerCase();
+    const hasKnownPos = Boolean(knownPosRaw);
+    const allowsNoun = !hasKnownPos || /\bn\./.test(knownPosRaw);
+    const allowsAdj = !hasKnownPos || /\badj\./.test(knownPosRaw);
+    const allowsAdv = !hasKnownPos || /\badv\./.test(knownPosRaw);
+
     let inferredPos = '';
     if (remain.length >= 4) {
       for (let pass = 0; pass < 2; pass++) {
@@ -624,6 +650,14 @@
         for (const [sText, sMeaning, sPos] of SUFFIX_LIST) {
           if (remain.endsWith(sText) && remain.length - sText.length >= 3) {
             const stem = remain.slice(0, remain.length - sText.length);
+            // 防止形容詞 -y / 數字詞誤拆成名詞字尾 -ty
+            if (sText === 'ty' && (NO_TY_NOUN_WORDS.has(lower) || !allowsNoun)) continue;
+            // 若外部字典已明確提供詞性，且為 2 字元短字尾但詞性不符（例如副詞／形容詞不誤套名詞字尾），直接略過
+            if (sText.length <= 2 && hasKnownPos) {
+              if (sPos === 'n.' && !allowsNoun) continue;
+              if (sPos === 'adj.' && !allowsAdj) continue;
+              if (sPos === 'adv.' && !allowsAdv) continue;
+            }
             // 避免短字尾誤拆普通字（如 -al 拆動物名、-er 拆 water）
             if (sText.length <= 2 && stem.length < 4 && !lookupRootMeaning(stem)) continue;
             matched = { text: sText, role: 'suffix', meaning: sMeaning };
