@@ -76,6 +76,19 @@
   // 記憶體查詢快取，避免重複發送請求
   const lookupCache = new Map();
 
+  // AI 額度不足時的短暫冷卻機制（5 分鐘，避免每查一字都卡在 429 逾時）
+  const AI_QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+  let geminiQuotaCooldownUntil = 0;
+  let openaiQuotaCooldownUntil = 0;
+
+  function isQuotaOrAuthError(err) {
+    const msg = String(err?.message || err || '').toLowerCase();
+    return /\b(429|402|401|403)\b/.test(msg)
+      || msg.includes('quota')
+      || msg.includes('resource_exhausted')
+      || msg.includes('rate limit');
+  }
+
   function loadSettings() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
@@ -97,6 +110,10 @@
   function saveSettings(next) {
     const merged = { ...DEFAULT_SETTINGS, ...next };
     localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(merged));
+    // 使用者更新設定或更換 Key／模型時立即重置 AI 額度冷卻與查詢快取
+    geminiQuotaCooldownUntil = 0;
+    openaiQuotaCooldownUntil = 0;
+    lookupCache.clear();
     return merged;
   }
 
@@ -156,15 +173,212 @@
   }
 
   /**
-   * 單筆 Google 免費翻譯請求
+   * 推斷 MyMemory 需要的明確來源語系（MyMemory 不支援 auto）
    */
-  async function fetchGoogleTranslate(text, targetLang, sourceLang = 'auto') {
+  function inferSourceLangForMyMemory(text, targetLang, hintLang = '') {
+    const cleanHint = hintLang && hintLang !== 'auto' ? toGoogleLangCode(hintLang) : '';
+    if (cleanHint) return cleanHint;
+    const s = String(text || '');
+    const tgt = toGoogleLangCode(targetLang);
+    if (/[\u3040-\u30ff]/.test(s)) return 'ja';
+    if (/[\uac00-\ud7af]/.test(s)) return 'ko';
+    if (/[\u4e00-\u9fff]/.test(s)) return tgt === 'zh-TW' ? 'en' : 'zh-TW';
+    if (/[\u0400-\u04ff]/.test(s)) return 'ru';
+    if (/[\u0600-\u06ff]/.test(s)) return 'ar';
+    if (/[\u0e00-\u0e7f]/.test(s)) return 'th';
+    return tgt === 'en' ? 'zh-TW' : 'en';
+  }
+
+  /**
+   * 解析 translate_a/t 回傳格式（同時支援 sl=auto 二維陣列與 sl=en 一維陣列）
+   */
+  function parseGoogleTranslateTResponse(data, expectedLen) {
+    if (!Array.isArray(data) || data.length === 0) return null;
+    const translations = [];
+    let detectedLang = '';
+    for (const item of data) {
+      if (typeof item === 'string') {
+        translations.push(item.trim());
+      } else if (Array.isArray(item) && typeof item[0] === 'string') {
+        translations.push(item[0].trim());
+        if (!detectedLang && typeof item[1] === 'string' && item[1]) {
+          detectedLang = item[1];
+        }
+      } else {
+        translations.push('');
+      }
+    }
+    if (translations.length !== expectedLen) return null;
+    return { translations, detectedLang };
+  }
+
+  /**
+   * 單筆 Google 免費翻譯請求（輪替 gtx / at / dict-chrome-ex，長文自動改 POST）
+   */
+  async function fetchGoogleTranslate(text, targetLang, sourceLang = 'auto', lightweight = false) {
     const tl = toGoogleLangCode(targetLang);
     const sl = sourceLang === 'auto' ? 'auto' : toGoogleLangCode(sourceLang);
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&dt=bd&dt=ex&dt=rm&q=${encodeURIComponent(text)}`;
-    const res = await fetchWithTimeout(url, {}, 5000);
-    if (!res.ok) throw new Error(`Google 翻譯連線失敗 (${res.status})`);
-    return await res.json();
+    const dtParams = lightweight ? 'dt=t' : 'dt=t&dt=bd&dt=ex&dt=rm';
+    const cleanText = String(text || '');
+    const usePost = cleanText.length > 450;
+    const clients = ['gtx', 'at', 'dict-chrome-ex'];
+    let lastErr = null;
+    for (const client of clients) {
+      try {
+        let res;
+        if (usePost) {
+          const postUrl = `https://translate.googleapis.com/translate_a/single?client=${client}&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&${dtParams}`;
+          res = await fetchWithTimeout(postUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+            body: `q=${encodeURIComponent(cleanText)}`
+          }, 7000);
+        } else {
+          const url = `https://translate.googleapis.com/translate_a/single?client=${client}&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&${dtParams}&q=${encodeURIComponent(cleanText)}`;
+          res = await fetchWithTimeout(url, {}, 7000);
+        }
+        if (res.ok) return await res.json();
+        lastErr = new Error(`Google 翻譯連線失敗 (${res.status})`);
+        if (res.status !== 429 && res.status !== 403 && res.status !== 414) break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('Google 翻譯連線失敗');
+  }
+
+  /**
+   * 備援端點（clients5.google.com/translate_a/t 與 translate.googleapis.com/translate_a/t）
+   */
+  async function translateViaGoogleTEndpointBatch(texts, targetLang, endpointUrl, sourceLang = 'auto') {
+    const tl = toGoogleLangCode(targetLang);
+    const sl = sourceLang === 'auto' ? 'auto' : toGoogleLangCode(sourceLang);
+    const body = texts.map((t) => `q=${encodeURIComponent(String(t || ''))}`).join('&');
+    const url = `${endpointUrl}&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}`;
+    const res = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body
+    }, 7500);
+    if (!res.ok) throw new Error(`Google 備援端點失敗 (${res.status})`);
+    const data = await res.json();
+    const parsed = parseGoogleTranslateTResponse(data, texts.length);
+    if (!parsed || parsed.translations.every((x) => !x)) {
+      throw new Error('Google 備援端點回傳異常');
+    }
+    return parsed;
+  }
+
+  /**
+   * 備援端點 4：MyMemory 獨立非 Google 免費翻譯 API（支援 CORS *）
+   */
+  async function translateViaMyMemorySingle(text, targetLang, sourceLang = 'auto') {
+    const tl = toGoogleLangCode(targetLang);
+    const sl = inferSourceLangForMyMemory(text, tl, sourceLang);
+    if (sl === tl) return String(text || '').trim();
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(String(text || '').slice(0, 480))}&langpair=${encodeURIComponent(`${sl}|${tl}`)}`;
+    const res = await fetchWithTimeout(url, {}, 7000);
+    if (!res.ok) throw new Error(`MyMemory 連線失敗 (${res.status})`);
+    const data = await res.json();
+    const translated = String(data?.responseData?.translatedText || '').trim();
+    if (!translated || data?.quotaFinished || /INVALID SOURCE LANGUAGE|MYMEMORY WARNING/i.test(translated)) {
+      throw new Error('MyMemory 無法翻譯或配額已滿');
+    }
+    return translated;
+  }
+
+  /**
+   * 備援端點 5（可選雲端防線）：透過使用者既有 Google Apps Script 網址執行 LanguageApp.translate
+   */
+  async function translateViaAppsScriptBatch(texts, targetLang, settings, sourceLang = 'auto') {
+    const webAppUrl = String(settings?.googleDocsWebAppUrl || settings?.gmailWebAppUrl || '').trim();
+    if (!webAppUrl.startsWith('https://script.google.com/macros/s/')) {
+      throw new Error('未設定 Apps Script 網址');
+    }
+    const tl = toGoogleLangCode(targetLang);
+    const sl = sourceLang === 'auto' ? '' : toGoogleLangCode(sourceLang);
+    const res = await fetchWithTimeout(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      credentials: 'omit',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'translate',
+        texts,
+        sourceLang: sl,
+        targetLang: tl
+      })
+    }, 15000);
+    if (!res.ok) throw new Error(`Apps Script 中繼失敗 (${res.status})`);
+    const raw = await res.text();
+    if (raw.includes('<!DOCTYPE html>') || raw.includes('ServiceLogin')) {
+      throw new Error('Apps Script 未公開或未更新翻譯分支');
+    }
+    const data = JSON.parse(raw);
+    if (!data || !(data.ok || data.success) || !Array.isArray(data.translations) || data.translations.length !== texts.length) {
+      throw new Error('Apps Script 尚未支援 translate 動作');
+    }
+    return data.translations.map((s) => String(s || '').trim());
+  }
+
+  /**
+   * 五層免 Key 批次翻譯備援：clients5 -> translate_a/single -> translate_a/t -> MyMemory -> Apps Script
+   */
+  async function translateWithFreeFallbackBatch(texts, targetLang, settings = null, sourceLang = 'auto') {
+    if (!Array.isArray(texts) || texts.length === 0) return { translations: [], provider: 'none', detectedLang: '' };
+
+    try {
+      const c5 = await translateViaGoogleTEndpointBatch(
+        texts,
+        targetLang,
+        'https://clients5.google.com/translate_a/t?client=dict-chrome-ex',
+        sourceLang
+      );
+      return { translations: c5.translations, provider: 'Google 免費備援 (clients5)', detectedLang: c5.detectedLang };
+    } catch (_) {}
+
+    try {
+      const delimiter = '\n\n||||\n\n';
+      if (texts.length === 1) {
+        const d = await fetchGoogleTranslate(texts[0], targetLang, sourceLang, true);
+        const single = Array.isArray(d?.[0]) ? d[0].map((s) => s?.[0] || '').join('').trim() : '';
+        if (single) return { translations: [single], provider: 'Google 免費端點', detectedLang: typeof d?.[2] === 'string' ? d[2] : '' };
+      } else {
+        const d = await fetchGoogleTranslate(texts.join(delimiter), targetLang, sourceLang, true);
+        const merged = Array.isArray(d?.[0]) ? d[0].map((s) => s?.[0] || '').join('') : '';
+        const parts = merged.split(/\s*\|{3,4}\s*/).map((p) => p.trim());
+        if (parts.length === texts.length && parts.some(Boolean)) {
+          return { translations: parts, provider: 'Google 免費端點', detectedLang: typeof d?.[2] === 'string' ? d[2] : '' };
+        }
+      }
+    } catch (_) {}
+
+    try {
+      const gt = await translateViaGoogleTEndpointBatch(
+        texts,
+        targetLang,
+        'https://translate.googleapis.com/translate_a/t?client=gtx',
+        sourceLang
+      );
+      return { translations: gt.translations, provider: 'Google 免費備援 (translate_t)', detectedLang: gt.detectedLang };
+    } catch (_) {}
+
+    try {
+      const mmOut = [];
+      for (const t of texts) {
+        mmOut.push(await translateViaMyMemorySingle(t, targetLang, sourceLang));
+      }
+      if (mmOut.some(Boolean)) {
+        return { translations: mmOut, provider: 'MyMemory 免費備援', detectedLang: '' };
+      }
+    } catch (_) {}
+
+    try {
+      const gasOut = await translateViaAppsScriptBatch(texts, targetLang, settings, sourceLang);
+      return { translations: gasOut, provider: 'Apps Script 雲端免費備援', detectedLang: '' };
+    } catch (_) {}
+
+    throw new Error('所有免金鑰翻譯端點均暫時無法連線');
   }
 
   /**
@@ -202,28 +416,63 @@
 
     const isWord = window.KZMorphemeEngine.isSingleEnglishWord(text);
     const cleanWord = isWord ? window.KZMorphemeEngine.normalizeEnglishWord(text) : text;
-    const cacheKey = `${settings.engine}:${settings.userLang}:${settings.learningLang}:${cleanWord.toLowerCase()}`;
+    const activeModel = settings.engine === 'gemini'
+      ? getEffectiveGeminiModel(settings)
+      : (settings.engine === 'openai' ? `${settings.openaiBaseUrl || ''}|${getEffectiveOpenAIModel(settings)}` : 'free');
+    const cacheKey = `${settings.engine}:${activeModel}:${settings.userLang}:${settings.learningLang}:${cleanWord.toLowerCase()}`;
     if (lookupCache.has(cacheKey)) {
       return lookupCache.get(cacheKey);
     }
 
     let result = null;
     if (settings.engine === 'gemini' && settings.geminiApiKey.trim()) {
-      result = await lookupWithGemini(cleanWord, isWord, settings);
+      try {
+        if (Date.now() < geminiQuotaCooldownUntil) throw new Error('Gemini 額度冷卻中');
+        const primaryModel = getEffectiveGeminiModel(settings);
+        const candidates = [primaryModel];
+        for (const m of ['gemini-2.5-flash-lite', 'gemini-2.5-flash']) {
+          if (!candidates.includes(m)) candidates.push(m);
+        }
+        let lastErr = null;
+        for (const m of candidates) {
+          try {
+            result = await lookupWithGemini(cleanWord, isWord, { ...settings, geminiModel: m });
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (!isQuotaOrAuthError(err) && !String(err?.message || '').includes('404')) break;
+          }
+        }
+        if (!result) {
+          if (isQuotaOrAuthError(lastErr)) geminiQuotaCooldownUntil = Date.now() + AI_QUOTA_COOLDOWN_MS;
+          throw lastErr || new Error('Gemini 查詢失敗');
+        }
+      } catch (_) {
+        result = await lookupWithGoogleFree(cleanWord, isWord, settings, 'Gemini 額度不足已自動切換');
+      }
     } else if (settings.engine === 'openai' && (settings.openaiApiKey.trim() || !settings.openaiBaseUrl.includes('api.openai.com'))) {
-      result = await lookupWithOpenAI(cleanWord, isWord, settings);
+      try {
+        if (Date.now() < openaiQuotaCooldownUntil) throw new Error('OpenAI 額度冷卻中');
+        result = await lookupWithOpenAI(cleanWord, isWord, settings);
+      } catch (err) {
+        if (isQuotaOrAuthError(err)) openaiQuotaCooldownUntil = Date.now() + AI_QUOTA_COOLDOWN_MS;
+        result = await lookupWithGoogleFree(cleanWord, isWord, settings, 'OpenAI 不可用已自動切換');
+      }
     } else {
       result = await lookupWithGoogleFree(cleanWord, isWord, settings);
     }
 
-    lookupCache.set(cacheKey, result);
+    const isFallbackResult = Boolean(result && typeof result.engineUsed === 'string' && result.engineUsed.includes('已自動切換'));
+    if (!isFallbackResult) {
+      lookupCache.set(cacheKey, result);
+    }
     return result;
   }
 
   /**
-   * 模式 A：Google 免費端點 + Free Dictionary API + 本機詞素引擎
+   * 模式 A：5 層免金鑰免費翻譯端點 + Free Dictionary / Wiktionary + 本機詞素引擎
    */
-  async function lookupWithGoogleFree(text, isWord, settings) {
+  async function lookupWithGoogleFree(text, isWord, settings, fallbackReason = '') {
     const curated = isWord ? window.KZMorphemeEngine.CURATED_LEXICON[text.toLowerCase()] : null;
     let translation = curated?.zh || '';
     let pos = curated?.pos || '';
@@ -231,6 +480,7 @@
     const extraPosMeanings = [];
     const sourceExamples = [];
     let detectedLang = isWord ? 'en' : 'auto';
+    let usedProvider = 'Google 免費端點';
 
     // 判斷是否輸入使用者母語（如繁中），若為母語則翻向學習語言
     const isCjkInput = /[\u4e00-\u9fff]/.test(text);
@@ -291,14 +541,25 @@
         }
       }
     } catch (err) {
-      // 離線或網路異常時，若命中本機精選詞典仍可離線完整顯示
-      if (!curated) {
-        if (!isWord) throw err;
-        translation = '（離線模式：已套用本機字首字根字尾拆解）';
+      // 若 translate_a/single 受限，依序啟用 clients5 -> translate_a/t -> MyMemory -> Apps Script 備援
+      try {
+        const fb = await translateWithFreeFallbackBatch([text], targetLang, settings, isWord ? 'en' : 'auto');
+        if (fb.translations[0] && (!curated || settings.userLang !== 'zh-TW')) {
+          translation = fb.translations[0];
+        }
+        if (fb.detectedLang) detectedLang = fb.detectedLang;
+        usedProvider = fb.provider || usedProvider;
+      } catch (_) {
+        // 離線或全端點異常時，若命中本機精選詞典仍可離線完整顯示
+        if (!curated) {
+          if (!isWord) throw err;
+          translation = '（離線模式：已套用本機字首字根字尾拆解）';
+          usedProvider = '本機離線詞素引擎';
+        }
       }
     }
 
-    // 查詢 Free Dictionary API 補齊音標、詞性與真實英文例句
+    // 查詢 Free Dictionary API（並輔以 Wiktionary REST API）補齊音標、詞性與真實英文例句
     if (isWord) {
       try {
         const dictRes = await fetchWithTimeout(
@@ -327,6 +588,31 @@
           }
         }
       } catch (_) {}
+
+      if (!pos || sourceExamples.length < 2) {
+        try {
+          const wikRes = await fetchWithTimeout(
+            `https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(text.toLowerCase())}`,
+            {},
+            2000
+          );
+          if (wikRes.ok) {
+            const wikData = await wikRes.json();
+            const enEntries = Array.isArray(wikData?.en) ? wikData.en : [];
+            for (const item of enEntries) {
+              if (!pos && item?.partOfSpeech) pos = formatPosAbbrev(item.partOfSpeech);
+              for (const def of (item?.definitions || [])) {
+                for (const rawEx of (def?.examples || [])) {
+                  const cleanEx = String(rawEx || '').replace(/<[^>]+>/g, '').trim();
+                  if (cleanEx.length > 8 && cleanEx.length <= 160 && !sourceExamples.includes(cleanEx) && sourceExamples.length < 2) {
+                    sourceExamples.push(cleanEx);
+                  }
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
     }
 
     // 若英文單字仍不足 2 句，補上自然實用英文例句並翻譯
@@ -344,7 +630,7 @@
     // 翻譯例句為使用者語言
     const examples = [];
     if (sourceExamples.length > 0) {
-      const translatedExamples = await translateBatchGoogle(sourceExamples.slice(0, 2), settings.userLang);
+      const translatedExamples = await translateBatchGoogle(sourceExamples.slice(0, 2), settings.userLang, settings);
       sourceExamples.slice(0, 2).forEach((en, idx) => {
         examples.push({ en, zh: translatedExamples[idx] || '' });
       });
@@ -365,34 +651,27 @@
       targetLang,
       morpheme,
       examples,
-      engineUsed: 'Google 免費端點'
+      engineUsed: fallbackReason ? `${usedProvider}（${fallbackReason}）` : usedProvider
     };
   }
 
   /**
-   * 批次 Google 翻譯（供文章段落雙語對照與例句翻譯使用）
+   * 批次免費翻譯（整合 5 層免金鑰備援鏈，供文章段落雙語對照與例句翻譯使用）
    */
-  async function translateBatchGoogle(texts, targetLang) {
+  async function translateBatchGoogle(texts, targetLang, settings = null) {
     if (!texts || texts.length === 0) return [];
-    const delimiter = '\n\n||||\n\n';
     try {
-      if (texts.length === 1) {
-        const d = await fetchGoogleTranslate(texts[0], targetLang);
-        return [Array.isArray(d?.[0]) ? d[0].map((s) => s?.[0] || '').join('').trim() : ''];
-      }
-      const d = await fetchGoogleTranslate(texts.join(delimiter), targetLang);
-      const merged = Array.isArray(d?.[0]) ? d[0].map((s) => s?.[0] || '').join('') : '';
-      const parts = merged.split(/\s*\|{3,4}\s*/);
-      if (parts.length === texts.length) {
-        return parts.map((p) => p.trim());
+      const fb = await translateWithFreeFallbackBatch(texts, targetLang, settings, 'auto');
+      if (Array.isArray(fb.translations) && fb.translations.length === texts.length && fb.translations.some(Boolean)) {
+        return fb.translations;
       }
     } catch (_) {}
 
     const out = [];
     for (const t of texts) {
       try {
-        const d = await fetchGoogleTranslate(t, targetLang);
-        out.push(Array.isArray(d?.[0]) ? d[0].map((s) => s?.[0] || '').join('').trim() : '');
+        const fbSingle = await translateWithFreeFallbackBatch([t], targetLang, settings, 'auto');
+        out.push(fbSingle.translations[0] || '');
       } catch (_) {
         out.push('');
       }
@@ -562,34 +841,53 @@
    */
   async function translateParagraphs(paragraphs, settings) {
     if (!paragraphs || paragraphs.length === 0) return [];
-    if (settings.engine === 'gemini' && settings.geminiApiKey.trim()) {
-      const model = getEffectiveGeminiModel(settings);
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey.trim())}`;
-      const res = await fetchWithTimeout(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{
-            role: 'user',
-            parts: [{ text: `請將以下 JSON 字串陣列逐段翻譯為「${getLangLabel(settings.userLang)}」，嚴格回傳等長 JSON 字串陣列：\n${JSON.stringify(paragraphs)}` }]
-          }],
-          generationConfig: { temperature: 0.2, responseMimeType: 'application/json' }
-        })
-      }, 20000);
-      if (res.ok) {
-        const data = await res.json();
-        const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
-        try {
+    if (settings.engine === 'gemini' && settings.geminiApiKey.trim() && Date.now() >= geminiQuotaCooldownUntil) {
+      try {
+        const model = getEffectiveGeminiModel(settings);
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey.trim())}`;
+        const res = await fetchWithTimeout(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              role: 'user',
+              parts: [{ text: `請將以下 JSON 字串陣列逐段翻譯為「${getLangLabel(settings.userLang)}」，嚴格回傳等長 JSON 字串陣列：\n${JSON.stringify(paragraphs)}` }]
+            }],
+            generationConfig: { temperature: 0.2, responseMimeType: 'application/json' }
+          })
+        }, 20000);
+        if (res.ok) {
+          const data = await res.json();
+          const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
           const arr = JSON.parse(raw.replace(/^```(?:json)?|```$/gi, '').trim());
           if (Array.isArray(arr) && arr.length === paragraphs.length) return arr;
-        } catch (_) {}
-      }
+        } else if (res.status === 429 || res.status === 403 || res.status === 402) {
+          geminiQuotaCooldownUntil = Date.now() + AI_QUOTA_COOLDOWN_MS;
+        }
+      } catch (_) {}
     }
-    return await translateBatchGoogle(paragraphs, settings.userLang);
+    return await translateBatchGoogle(paragraphs, settings.userLang, settings);
   }
 
-  // Google Docs 單字卡同步用 Apps Script 範本（與桌面版／Chrome 擴充功能完全一致）
+  // Google Docs 單字卡同步用 Apps Script 範本（與桌面版／Chrome 擴充功能完全一致，並內建 LanguageApp 雲端免費翻譯中繼）
   const GOOGLE_DOCS_GAS_CODE = `function doPost(e) {
+  try {
+    var prePayload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (prePayload && prePayload.action === 'translate') {
+      var list = Array.isArray(prePayload.texts) ? prePayload.texts : [String(prePayload.text || '')];
+      var src = String(prePayload.sourceLang || '').trim();
+      var tgt = String(prePayload.targetLang || 'zh-TW').trim() || 'zh-TW';
+      var translations = list.map(function (item) {
+        var s = String(item || '').trim();
+        return s ? LanguageApp.translate(s, src, tgt) : '';
+      });
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, success: true, translations: translations }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+  } catch (trErr) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, success: false, error: String(trErr) }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
   var lock = LockService.getUserLock();
   lock.waitLock(20000);
   try {
@@ -668,14 +966,29 @@
     headPara.setSpacingAfter(4);
     var rootPalette = ['#069EDF', '#D67208', '#7E3F98', '#0E5A8A'];
     var rootOrder = 0;
-    var segments = (card.displayMode === 'english_morpheme' && card.morpheme && Array.isArray(card.morpheme.segments) && card.morpheme.segments.length > 0)
-      ? card.morpheme.segments : null;
-    if (segments) {
-      for (var sIdx = 0; sIdx < segments.length; sIdx++) {
-        var seg = segments[sIdx];
-        var segText = String(seg.text || '');
+    var rawSegs = (Array.isArray(card.morphemes) && card.morphemes.length > 0)
+      ? card.morphemes
+      : ((card.morpheme && Array.isArray(card.morpheme.segments) && card.morpheme.segments.length > 0)
+          ? card.morpheme.segments : null);
+    var normalizedSegs = [];
+    if (rawSegs) {
+      for (var sIdx = 0; sIdx < rawSegs.length; sIdx++) {
+        var seg = rawSegs[sIdx] || {};
+        var segText = String(seg.part || seg.text || '').trim();
         if (!segText) continue;
-        var bg = seg.role === 'prefix' ? '#C8151B' : (seg.role === 'suffix' ? '#2CA637' : rootPalette[(rootOrder++) % rootPalette.length]);
+        var rawRole = String(seg.type || seg.role || 'root').toLowerCase().trim();
+        var role = (rawRole === 'prefix' || rawRole === '字首') ? 'prefix' : ((rawRole === 'suffix' || rawRole === '字尾') ? 'suffix' : 'root');
+        var customColor = String(seg.color || '').trim();
+        var bg = /^#[0-9a-fA-F]{6}$/.test(customColor)
+          ? customColor
+          : (role === 'prefix' ? '#C8151B' : (role === 'suffix' ? '#2CA637' : rootPalette[(rootOrder++) % rootPalette.length]));
+        normalizedSegs.push({
+          role: role,
+          label: String(seg.label || (role === 'prefix' ? '字首' : (role === 'suffix' ? '字尾' : '字根'))),
+          part: segText,
+          meaning: String(seg.meaning || '').trim(),
+          color: bg
+        });
         var tSeg = headPara.appendText(' ' + segText + ' ');
         tSeg.setBold(true);
         tSeg.setFontSize(12.5);
@@ -701,18 +1014,44 @@
       var tTr = headPara.appendText('   ' + String(card.translation));
       tTr.setBold(true); tTr.setItalic(false); tTr.setFontSize(11); tTr.setForegroundColor('#0F172A'); tTr.setBackgroundColor(null);
     }
-    if (card.morpheme && card.morpheme.tipBody) {
+    var tipHlObj = card.tipHighlight || (card.morpheme && card.morpheme.tipHighlight) || null;
+    var tipHighlight = tipHlObj && tipHlObj.text ? String(tipHlObj.text).trim() : '';
+    var tipBodyText = card.tipBody ? String(card.tipBody) : ((card.morpheme && card.morpheme.tipBody) ? String(card.morpheme.tipBody) : '');
+    var fullTipText = String(card.memoryTip || '').trim();
+    if (tipBodyText || fullTipText) {
       var tipPara = cell.appendParagraph('');
       tipPara.setSpacingBefore(2); tipPara.setSpacingAfter(4);
       var tBadge = tipPara.appendText(' 記憶技巧 ');
       tBadge.setBold(true); tBadge.setFontSize(9); tBadge.setForegroundColor('#FFFFFF'); tBadge.setBackgroundColor('#A59789');
-      var tipHighlight = card.morpheme.tipHighlight && card.morpheme.tipHighlight.text ? String(card.morpheme.tipHighlight.text) : '';
-      if (tipHighlight) {
+      if (tipHighlight && tipBodyText) {
+        var hlColor = tipHlObj && tipHlObj.color ? String(tipHlObj.color).trim() : '';
+        if (!/^#[0-9a-fA-F]{6}$/.test(hlColor)) {
+          var normHl = tipHighlight.replace(/^-+|-+$/g, '').trim().toLowerCase();
+          for (var h = 0; h < normalizedSegs.length; h++) {
+            if (normalizedSegs[h].part.toLowerCase() === normHl) { hlColor = normalizedSegs[h].color; break; }
+          }
+        }
         var tHl = tipPara.appendText('  ' + tipHighlight);
-        tHl.setBold(true); tHl.setFontSize(10); tHl.setForegroundColor('#0F172A'); tHl.setBackgroundColor(null);
+        tHl.setBold(true); tHl.setFontSize(10); tHl.setForegroundColor(/^#[0-9a-fA-F]{6}$/.test(hlColor) ? hlColor : '#0F172A'); tHl.setBackgroundColor(null);
+        var tBody = tipPara.appendText(tipBodyText);
+        tBody.setBold(false); tBody.setFontSize(10); tBody.setForegroundColor('#334155'); tBody.setBackgroundColor(null);
+      } else {
+        var tBodyOnly = tipPara.appendText('  ' + (fullTipText || tipBodyText));
+        tBodyOnly.setBold(false); tBodyOnly.setFontSize(10); tBodyOnly.setForegroundColor('#334155'); tBodyOnly.setBackgroundColor(null);
       }
-      var tBody = tipPara.appendText((tipHighlight ? '' : '  ') + String(card.morpheme.tipBody));
-      tBody.setBold(false); tBody.setFontSize(10); tBody.setForegroundColor('#334155'); tBody.setBackgroundColor(null);
+    }
+    if (normalizedSegs.length > 0) {
+      var morphPara = cell.appendParagraph('');
+      morphPara.setSpacingBefore(2); morphPara.setSpacingAfter(5);
+      for (var mIdx = 0; mIdx < normalizedSegs.length; mIdx++) {
+        var mItem = normalizedSegs[mIdx];
+        var mTag = morphPara.appendText(' ' + mItem.label + ' ');
+        mTag.setBold(true); mTag.setFontSize(9); mTag.setForegroundColor('#FFFFFF'); mTag.setBackgroundColor(mItem.color);
+        var mPart = morphPara.appendText(' ' + mItem.part + ' ');
+        mPart.setBold(true); mPart.setFontSize(10); mPart.setForegroundColor('#0F172A'); mPart.setBackgroundColor(null);
+        var mMean = morphPara.appendText(mItem.meaning + (mIdx < normalizedSegs.length - 1 ? '    ' : ''));
+        mMean.setBold(false); mMean.setFontSize(9.5); mMean.setForegroundColor('#475569'); mMean.setBackgroundColor(null);
+      }
     }
     var examples = Array.isArray(card.examples) ? card.examples : [];
     for (var i = 0; i < examples.length; i++) {
@@ -765,19 +1104,38 @@
     const rawSegments = Array.isArray(card?.morpheme?.segments) && card.morpheme.segments.length > 0
       ? card.morpheme.segments
       : null;
-    const morphemes = Array.isArray(card?.morphemes) && card.morphemes.length > 0
+    const rootPalette = ['#069EDF', '#D67208', '#7E3F98', '#0E5A8A'];
+    let rootOrder = 0;
+    const rawMorphList = Array.isArray(card?.morphemes) && card.morphemes.length > 0
       ? card.morphemes
-      : (rawSegments
-          ? rawSegments.map((s) => ({
-              type: s.role === 'prefix' ? 'prefix' : s.role === 'suffix' ? 'suffix' : 'root',
-              label: s.role === 'prefix' ? '字首' : s.role === 'suffix' ? '字尾' : '字根',
-              part: String(s.text || '').trim(),
-              meaning: String(s.meaning || '核心字幹').trim()
-            }))
-          : (word ? [{ type: 'root', label: '字根', part: word, meaning: '核心字幹' }] : []));
-    const tipHighlight = card?.morpheme?.tipHighlight?.text ? String(card.morpheme.tipHighlight.text) : '';
+      : (rawSegments || (word ? [{ role: 'root', label: '字根', text: word, meaning: '核心字幹' }] : []));
+    const morphemes = rawMorphList.map((s) => {
+      const rawRole = String(s?.type || s?.role || 'root').toLowerCase().trim();
+      const type = rawRole === 'prefix' || rawRole === '字首' ? 'prefix' : (rawRole === 'suffix' || rawRole === '字尾' ? 'suffix' : 'root');
+      const customColor = String(s?.color || '').trim();
+      const color = /^#[0-9a-fA-F]{6}$/.test(customColor)
+        ? customColor
+        : (type === 'prefix' ? '#C8151B' : (type === 'suffix' ? '#2CA637' : rootPalette[(rootOrder++) % rootPalette.length]));
+      return {
+        type,
+        label: String(s?.label || (type === 'prefix' ? '字首' : type === 'suffix' ? '字尾' : '字根')).trim(),
+        part: String(s?.part || s?.text || '').trim(),
+        meaning: String(s?.meaning || '核心字幹').trim(),
+        color
+      };
+    }).filter((m) => Boolean(m.part));
+    const tipHighlightText = card?.morpheme?.tipHighlight?.text ? String(card.morpheme.tipHighlight.text).trim() : '';
+    const tipHighlightRole = card?.morpheme?.tipHighlight?.role ? String(card.morpheme.tipHighlight.role).trim() : 'root';
     const tipBody = card?.morpheme?.tipBody ? String(card.morpheme.tipBody) : '';
-    const memoryTip = String(card?.memoryTip || `${tipHighlight}${tipBody}`).trim();
+    const memoryTip = String(card?.memoryTip || `${tipHighlightText}${tipBody}`).trim();
+    let tipHighlightColor = '';
+    if (tipHighlightText) {
+      const normTip = tipHighlightText.replace(/^-+|-+$/g, '').trim().toLowerCase();
+      const matchedMorph = morphemes.find((m) => m.part.toLowerCase() === normTip);
+      tipHighlightColor = matchedMorph
+        ? matchedMorph.color
+        : (tipHighlightRole === 'prefix' ? '#C8151B' : (tipHighlightRole === 'suffix' ? '#2CA637' : '#069EDF'));
+    }
     const isWordMode = card?.mode === 'word'
       || card?.displayMode === 'english_morpheme'
       || Boolean(rawSegments)
@@ -800,6 +1158,8 @@
               meaning: translation,
               translation,
               memoryTip,
+              tipHighlight: tipHighlightText ? { text: tipHighlightText, role: tipHighlightRole, color: tipHighlightColor } : null,
+              tipBody,
               morphemes,
               examples
             }
