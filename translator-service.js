@@ -1063,6 +1063,9 @@ function findExampleHighlightRanges(sentence, targetWord) {
   var candidates = [clean];
   if (lower.slice(-3) === 'ies' && lower.length >= 5) {
     candidates.push(lower.slice(0, -3) + 'y');
+  } else if (lower.slice(-1) === 'y' && lower.length >= 4 && !/[aeiou]y$/.test(lower)) {
+    candidates.push(lower.slice(0, -1) + 'ies');
+    candidates.push(lower.slice(0, -1) + 'ied');
   } else if (lower.slice(-2) === 'es' && lower.length >= 5) {
     candidates.push(lower.slice(0, -2));
   } else if (lower.slice(-1) === 's' && lower.length >= 4 && lower.slice(-2) !== 'ss') {
