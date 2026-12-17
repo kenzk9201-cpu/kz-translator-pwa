@@ -870,9 +870,22 @@
   }
 
   // Google Docs 單字卡同步用 Apps Script 範本（與桌面版／Chrome 擴充功能完全一致，並內建 LanguageApp 雲端免費翻譯中繼）
-  const GOOGLE_DOCS_GAS_CODE = `function doPost(e) {
+  const GOOGLE_DOCS_GAS_CODE = `var KZ_GAS_VERSION = '2026.12.17-v3';
+
+function doGet() {
+  return buildJsonResponse({
+    ok: true,
+    version: KZ_GAS_VERSION,
+    service: 'KZ Translator Google Docs Sync',
+    message: 'Web App 運作正常（版本 ' + KZ_GAS_VERSION + '），請於 KZ翻譯 設定頁貼上此網址。'
+  });
+}
+
+function doPost(e) {
+  // 0. 雲端免費翻譯中繼分支（Google 官方 LanguageApp.translate，抗本機 IP 429 且無須鎖定文件）
   try {
-    var prePayload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var preRaw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    var prePayload = JSON.parse(preRaw);
     if (prePayload && prePayload.action === 'translate') {
       var list = Array.isArray(prePayload.texts) ? prePayload.texts : [String(prePayload.text || '')];
       var src = String(prePayload.sourceLang || '').trim();
@@ -881,237 +894,357 @@
         var s = String(item || '').trim();
         return s ? LanguageApp.translate(s, src, tgt) : '';
       });
-      return ContentService.createTextOutput(JSON.stringify({ ok: true, success: true, translations: translations }))
-        .setMimeType(ContentService.MimeType.JSON);
+      return buildJsonResponse({
+        ok: true,
+        success: true,
+        translations: translations
+      });
     }
   } catch (trErr) {
-    return ContentService.createTextOutput(JSON.stringify({ ok: false, success: false, error: String(trErr) }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return buildJsonResponse({
+      ok: false,
+      success: false,
+      error: String(trErr)
+    });
   }
-  var lock = LockService.getUserLock();
-  lock.waitLock(20000);
+
+  var lock = LockService.getScriptLock();
   try {
-    var payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    lock.waitLock(15000);
+    var rawBody = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    var payload = JSON.parse(rawBody);
+
     var docName = String(payload.docName || payload.subject || '單字卡').trim() || '單字卡';
     var card = payload.card || {};
-    var props = PropertiesService.getUserProperties();
-    var docIdKey = 'KZ_GDOC_ID_' + docName;
-    var countKey = 'KZ_GDOC_COUNT_' + docName;
-    var doc = null;
-    var createdNew = false;
-    var cachedId = props.getProperty(docIdKey);
-    if (cachedId) {
-      try {
-        var cachedFile = DriveApp.getFileById(cachedId);
-        if (cachedFile && !cachedFile.isTrashed() && String(cachedFile.getName()).trim() === docName) {
-          doc = DocumentApp.openById(cachedId);
-        }
-      } catch (_) { doc = null; }
-    }
-    if (!doc) {
-      var files = DriveApp.getFilesByName(docName);
-      while (files.hasNext()) {
-        var f = files.next();
-        if (!f.isTrashed() && f.getMimeType() === MimeType.GOOGLE_DOCS) {
-          doc = DocumentApp.openById(f.getId());
-          break;
-        }
-      }
-    }
-    if (!doc) {
-      doc = DocumentApp.create(docName);
-      createdNew = true;
-    }
-    props.setProperty(docIdKey, doc.getId());
+    var sourceText = String(payload.sourceText || '').trim();
+    var savedAt = String(payload.savedAt || Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Taipei', 'yyyy/MM/dd HH:mm'));
+
+    var doc = findOrCreateGoogleDoc(docName);
     var body = doc.getBody();
-    var prevCount = createdNew ? 0 : (parseInt(props.getProperty(countKey) || '0', 10) || 0);
-    var totalCount = prevCount + 1;
-    props.setProperty(countKey, String(totalCount));
-    var HEADER_MARKER = 'KZ翻譯 - 單字卡收藏';
-    var firstText = body.getNumChildren() > 0 && body.getChild(0).getType() === DocumentApp.ElementType.PARAGRAPH
-      ? body.getChild(0).asParagraph().getText() : '';
-    if (firstText.indexOf(HEADER_MARKER) !== 0) {
-      var titlePara = body.insertParagraph(0, HEADER_MARKER + '（' + docName + '）');
-      titlePara.setHeading(DocumentApp.ParagraphHeading.HEADING1);
-      titlePara.setSpacingAfter(4);
-      titlePara.editAsText().setForegroundColor('#1E293B');
-      var subPara = body.insertParagraph(1, '累計收藏 ' + totalCount + ' 張單字卡 · 最新單字顯示於最上方');
-      subPara.setSpacingAfter(10);
-      var sTxt = subPara.editAsText();
-      sTxt.setFontSize(9.5);
-      sTxt.setForegroundColor('#64748B');
-    } else if (body.getNumChildren() > 1 && body.getChild(1).getType() === DocumentApp.ElementType.PARAGRAPH) {
-      var existingSub = body.getChild(1).asParagraph();
-      existingSub.setText('累計收藏 ' + totalCount + ' 張單字卡 · 最新單字顯示於最上方');
-      var esTxt = existingSub.editAsText();
-      esTxt.setFontSize(9.5);
-      esTxt.setForegroundColor('#64748B');
-    }
-    var insertIdx = Math.min(2, body.getNumChildren());
-    var spacer = body.insertParagraph(insertIdx, '');
-    spacer.setSpacingBefore(0);
-    spacer.setSpacingAfter(6);
-    spacer.editAsText().setFontSize(4);
-    var table = body.insertTable(insertIdx, [['']]);
-    table.setBorderColor('#D6D3CD');
-    table.setBorderWidth(1);
-    var cell = table.getCell(0, 0);
-    cell.setBackgroundColor('#FFFFFF');
-    cell.setPaddingTop(8);
-    cell.setPaddingBottom(8);
+
+    var cardTable = body.insertTable(0, [['']]);
+    cardTable.setBorderColor('#cbd5e1');
+    cardTable.setBorderWidth(1);
+
+    var cell = cardTable.getCell(0, 0);
+    cell.setBackgroundColor('#ffffff');
+    cell.setPaddingTop(10);
+    cell.setPaddingBottom(10);
     cell.setPaddingLeft(12);
     cell.setPaddingRight(12);
-    var headPara = cell.getChild(0).asParagraph();
-    headPara.setSpacingBefore(0);
-    headPara.setSpacingAfter(4);
-    var rootPalette = ['#069EDF', '#D67208', '#7E3F98', '#0E5A8A'];
-    var rootOrder = 0;
-    var rawSegs = (Array.isArray(card.morphemes) && card.morphemes.length > 0)
-      ? card.morphemes
-      : ((card.morpheme && Array.isArray(card.morpheme.segments) && card.morpheme.segments.length > 0)
-          ? card.morpheme.segments : null);
-    var normalizedSegs = [];
-    if (rawSegs) {
-      for (var sIdx = 0; sIdx < rawSegs.length; sIdx++) {
-        var seg = rawSegs[sIdx] || {};
-        var segText = String(seg.part || seg.text || '').trim();
-        if (!segText) continue;
-        var rawRole = String(seg.type || seg.role || 'root').toLowerCase().trim();
-        var role = (rawRole === 'prefix' || rawRole === '字首') ? 'prefix' : ((rawRole === 'suffix' || rawRole === '字尾') ? 'suffix' : 'root');
-        var customColor = String(seg.color || '').trim();
-        var bg = /^#[0-9a-fA-F]{6}$/.test(customColor)
-          ? customColor
-          : (role === 'prefix' ? '#C8151B' : (role === 'suffix' ? '#2CA637' : rootPalette[(rootOrder++) % rootPalette.length]));
-        normalizedSegs.push({
-          role: role,
-          label: String(seg.label || (role === 'prefix' ? '字首' : (role === 'suffix' ? '字尾' : '字根'))),
-          part: segText,
-          meaning: String(seg.meaning || '').trim(),
-          color: bg
-        });
-        var tSeg = headPara.appendText(' ' + segText + ' ');
-        tSeg.setBold(true);
-        tSeg.setFontSize(12.5);
-        tSeg.setForegroundColor('#FFFFFF');
-        tSeg.setBackgroundColor(bg);
-      }
+
+    var isWordCard = card.mode === 'word'
+      || card.displayMode === 'english_morpheme'
+      || (Array.isArray(card.morphemes) && card.morphemes.length > 0)
+      || (card.morpheme && Array.isArray(card.morpheme.segments) && card.morpheme.segments.length > 0);
+
+    if (isWordCard) {
+      renderWordCardInCell(cell, card, savedAt);
     } else {
-      var tWord = headPara.appendText(String(card.word || ''));
-      tWord.setBold(true);
-      tWord.setFontSize(13);
-      tWord.setForegroundColor('#0F172A');
-      tWord.setBackgroundColor(null);
+      renderSentenceCardInCell(cell, card, sourceText, savedAt);
     }
-    if (card.phonetic) {
-      var tPh = headPara.appendText('  ' + String(card.phonetic));
-      tPh.setBold(false); tPh.setFontSize(10); tPh.setForegroundColor('#475569'); tPh.setBackgroundColor(null);
+
+    var spacer = body.insertParagraph(1, '');
+    spacer.setSpacingBefore(0);
+    spacer.setSpacingAfter(6);
+
+    doc.saveAndClose();
+
+    return buildJsonResponse({
+      ok: true,
+      success: true,
+      version: KZ_GAS_VERSION,
+      docId: doc.getId(),
+      docName: doc.getName(),
+      docUrl: doc.getUrl(),
+      savedAt: savedAt
+    });
+  } catch (err) {
+    return buildJsonResponse({
+      ok: false,
+      success: false,
+      error: (err && err.message) ? err.message : String(err)
+    });
+  } finally {
+    try { lock.releaseLock(); } catch (_) {}
+  }
+}
+
+function findOrCreateGoogleDoc(docName) {
+  var files = DriveApp.getFilesByName(docName);
+  while (files.hasNext()) {
+    var file = files.next();
+    if (!file.isTrashed() && file.getMimeType() === MimeType.GOOGLE_DOCS) {
+      return DocumentApp.openById(file.getId());
     }
-    if (card.pos) {
-      var tPos = headPara.appendText('  ' + String(card.pos));
-      tPos.setBold(false); tPos.setItalic(true); tPos.setFontSize(10); tPos.setForegroundColor('#64748B'); tPos.setBackgroundColor(null);
+  }
+  return DocumentApp.create(docName);
+}
+
+var ROOT_COLOR_PALETTE = ['#069EDF', '#D67208', '#7E3F98', '#0E5A8A'];
+
+/**
+ * 計算詞素背景色：優先套用前端傳入之精確色碼；否則字首紅、字尾綠、多字根依序輪替藍／橘／紫／深藍
+ */
+function getMorphemeColor(type, rootIndex, explicitColor) {
+  var custom = String(explicitColor || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(custom)) return custom;
+  var t = String(type || '').toLowerCase().trim();
+  if (t === 'prefix' || t === '字首') return '#C8151B';
+  if (t === 'suffix' || t === '字尾') return '#2CA637';
+  var idx = typeof rootIndex === 'number' && rootIndex >= 0 ? rootIndex : 0;
+  return ROOT_COLOR_PALETTE[idx % ROOT_COLOR_PALETTE.length];
+}
+
+function normalizeCardMorphemes(card, word) {
+  var raw = null;
+  if (Array.isArray(card.morphemes) && card.morphemes.length > 0) {
+    raw = card.morphemes;
+  } else if (card.morpheme && Array.isArray(card.morpheme.segments) && card.morpheme.segments.length > 0) {
+    raw = card.morpheme.segments;
+  } else {
+    raw = [{ type: 'root', label: '字根', part: word, meaning: '核心字幹' }];
+  }
+
+  var rootOrder = 0;
+  var out = [];
+  for (var i = 0; i < raw.length; i++) {
+    var item = raw[i] || {};
+    var part = String(item.part || item.text || '').trim();
+    if (!part) continue;
+    var rawType = String(item.type || item.role || 'root').toLowerCase().trim();
+    var type = (rawType === 'prefix' || rawType === '字首')
+      ? 'prefix'
+      : ((rawType === 'suffix' || rawType === '字尾') ? 'suffix' : 'root');
+    var label = String(item.label || (type === 'prefix' ? '字首' : (type === 'suffix' ? '字尾' : '字根')));
+    var color = type === 'root'
+      ? getMorphemeColor(type, rootOrder++, item.color)
+      : getMorphemeColor(type, 0, item.color);
+    out.push({
+      type: type,
+      label: label,
+      part: part,
+      meaning: String(item.meaning || '').trim(),
+      color: color
+    });
+  }
+  return out;
+}
+
+function appendStyledRun(para, str, style) {
+  var s = String(str || '');
+  if (!s) return;
+  var textEl = para.editAsText ? para.editAsText() : null;
+  if (textEl && typeof textEl.getText === 'function' && typeof textEl.appendText === 'function') {
+    var start = textEl.getText().length;
+    textEl.appendText(s);
+    var end = start + s.length - 1;
+    if (style.bg !== undefined) textEl.setBackgroundColor(start, end, style.bg);
+    if (style.fg) textEl.setForegroundColor(start, end, style.fg);
+    if (style.bold !== undefined) textEl.setBold(start, end, style.bold);
+    if (style.italic !== undefined) textEl.setItalic(start, end, style.italic);
+    if (style.underline !== undefined) textEl.setUnderline(start, end, style.underline);
+    if (style.size) textEl.setFontSize(start, end, style.size);
+    return;
+  }
+  var run = para.appendText(s);
+  if (style.bg !== undefined) run.setBackgroundColor(style.bg);
+  if (style.fg) run.setForegroundColor(style.fg);
+  if (style.bold !== undefined) run.setBold(style.bold);
+  if (style.italic !== undefined) run.setItalic(style.italic);
+  if (style.underline !== undefined) run.setUnderline(style.underline);
+  if (style.size) run.setFontSize(style.size);
+}
+
+function findExampleHighlightRanges(sentence, targetWord) {
+  var clean = String(targetWord || '').replace(/[^a-zA-Z-]/g, '');
+  if (clean.length < 2 || !sentence) return [];
+  var lower = clean.toLowerCase();
+  var candidates = [clean];
+  if (lower.slice(-3) === 'ies' && lower.length >= 5) {
+    candidates.push(lower.slice(0, -3) + 'y');
+  } else if (lower.slice(-2) === 'es' && lower.length >= 5) {
+    candidates.push(lower.slice(0, -2));
+  } else if (lower.slice(-1) === 's' && lower.length >= 4 && lower.slice(-2) !== 'ss') {
+    candidates.push(lower.slice(0, -1));
+  } else if (lower.slice(-2) === 'ed' && lower.length >= 5) {
+    candidates.push(lower.slice(0, -2));
+  } else if (lower.slice(-3) === 'ing' && lower.length >= 6) {
+    candidates.push(lower.slice(0, -3));
+  }
+  candidates.sort(function (a, b) { return b.length - a.length; });
+  var re = new RegExp('\\\\b(?:' + candidates.join('|') + ')[a-zA-Z]*\\\\b', 'gi');
+  var ranges = [];
+  var m;
+  while ((m = re.exec(sentence)) !== null) {
+    if (m[0].length > 0) {
+      ranges.push({ start: m.index, endInclusive: m.index + m[0].length - 1 });
     }
-    if (card.translation) {
-      var tTr = headPara.appendText('   ' + String(card.translation));
-      tTr.setBold(true); tTr.setItalic(false); tTr.setFontSize(11); tTr.setForegroundColor('#0F172A'); tTr.setBackgroundColor(null);
+  }
+  return ranges;
+}
+
+function appendHighlightedExampleSentence(para, prefix, sentence, targetWord) {
+  var normalStyle = { bg: null, fg: '#0f172a', bold: false, italic: false, underline: false, size: 10 };
+  var highlightStyle = { bg: null, fg: '#069EDF', bold: true, italic: false, underline: true, size: 10 };
+  var ranges = findExampleHighlightRanges(sentence, targetWord);
+  if (ranges.length === 0) {
+    appendStyledRun(para, prefix + sentence, normalStyle);
+    return;
+  }
+  appendStyledRun(para, prefix, normalStyle);
+  var cursor = 0;
+  for (var r = 0; r < ranges.length; r++) {
+    var start = ranges[r].start;
+    var endExcl = ranges[r].endInclusive + 1;
+    if (start > cursor) {
+      appendStyledRun(para, sentence.slice(cursor, start), normalStyle);
     }
-    var tipHlObj = card.tipHighlight || (card.morpheme && card.morpheme.tipHighlight) || null;
-    var tipHighlight = tipHlObj && tipHlObj.text ? String(tipHlObj.text).trim() : '';
-    var tipBodyText = card.tipBody ? String(card.tipBody) : ((card.morpheme && card.morpheme.tipBody) ? String(card.morpheme.tipBody) : '');
-    var fullTipText = String(card.memoryTip || '').trim();
-    if (tipBodyText || fullTipText) {
-      var tipPara = cell.appendParagraph('');
-      tipPara.setSpacingBefore(2); tipPara.setSpacingAfter(4);
-      var tBadge = tipPara.appendText(' 記憶技巧 ');
-      tBadge.setBold(true); tBadge.setFontSize(9); tBadge.setForegroundColor('#FFFFFF'); tBadge.setBackgroundColor('#A59789');
-      if (tipHighlight && tipBodyText) {
-        var hlColor = tipHlObj && tipHlObj.color ? String(tipHlObj.color).trim() : '';
-        if (!/^#[0-9a-fA-F]{6}$/.test(hlColor)) {
-          var normHl = tipHighlight.replace(/^-+|-+$/g, '').trim().toLowerCase();
-          for (var h = 0; h < normalizedSegs.length; h++) {
-            if (normalizedSegs[h].part.toLowerCase() === normHl) { hlColor = normalizedSegs[h].color; break; }
+    appendStyledRun(para, sentence.slice(start, endExcl), highlightStyle);
+    cursor = endExcl;
+  }
+  if (cursor < sentence.length) {
+    appendStyledRun(para, sentence.slice(cursor), normalStyle);
+  }
+}
+
+function renderWordCardInCell(cell, card, savedAt) {
+  var word = String(card.word || '').trim();
+  var phonetic = String(card.phonetic || '').trim();
+  var pos = String(card.pos || '').trim();
+  var meaning = String(card.meaning || card.translation || '').trim();
+  var memoryTip = String(card.memoryTip || '').trim();
+  var morphemes = normalizeCardMorphemes(card, word);
+
+  var headPara = cell.getChild(0).asParagraph();
+  headPara.setSpacingBefore(0);
+  headPara.setSpacingAfter(4);
+
+  for (var i = 0; i < morphemes.length; i++) {
+    var m = morphemes[i];
+    appendStyledRun(headPara, ' ' + m.part + ' ', { bg: m.color, fg: '#ffffff', bold: true, italic: false, size: 13 });
+  }
+
+  if (phonetic) {
+    appendStyledRun(headPara, '  ' + phonetic, { bg: null, fg: '#475569', bold: false, italic: false, size: 11 });
+  }
+  if (pos) {
+    appendStyledRun(headPara, ' ' + pos, { bg: null, fg: '#64748b', bold: false, italic: true, size: 11 });
+  }
+  if (meaning) {
+    appendStyledRun(headPara, '  ' + meaning, { bg: null, fg: '#0f172a', bold: true, italic: false, size: 11.5 });
+  }
+
+  var tipHl = card.tipHighlight || (card.morpheme && card.morpheme.tipHighlight) || null;
+  var tipHlText = tipHl && tipHl.text ? String(tipHl.text).trim() : '';
+  var tipBodyOnly = card.tipBody ? String(card.tipBody) : (card.morpheme && card.morpheme.tipBody ? String(card.morpheme.tipBody) : '');
+
+  if (memoryTip || tipBodyOnly) {
+    var tipPara = cell.appendParagraph('');
+    tipPara.setSpacingBefore(2);
+    tipPara.setSpacingAfter(4);
+    appendStyledRun(tipPara, ' 記憶技巧 ', { bg: '#A59789', fg: '#ffffff', bold: true, italic: false, size: 9 });
+
+    if (tipHlText && tipBodyOnly) {
+      var hlColor = tipHl && tipHl.color ? String(tipHl.color) : '';
+      if (!/^#[0-9a-fA-F]{6}$/.test(hlColor)) {
+        var normHl = tipHlText.replace(/^-+|-+$/g, '').trim().toLowerCase();
+        for (var h = 0; h < morphemes.length; h++) {
+          if (morphemes[h].part.toLowerCase() === normHl) {
+            hlColor = morphemes[h].color;
+            break;
           }
         }
-        var tHl = tipPara.appendText('  ' + tipHighlight);
-        tHl.setBold(true); tHl.setFontSize(10); tHl.setForegroundColor(/^#[0-9a-fA-F]{6}$/.test(hlColor) ? hlColor : '#0F172A'); tHl.setBackgroundColor(null);
-        var tBody = tipPara.appendText(tipBodyText);
-        tBody.setBold(false); tBody.setFontSize(10); tBody.setForegroundColor('#334155'); tBody.setBackgroundColor(null);
-      } else {
-        var tBodyOnly = tipPara.appendText('  ' + (fullTipText || tipBodyText));
-        tBodyOnly.setBold(false); tBodyOnly.setFontSize(10); tBodyOnly.setForegroundColor('#334155'); tBodyOnly.setBackgroundColor(null);
       }
+      appendStyledRun(tipPara, '  ' + tipHlText, { bg: null, fg: /^#[0-9a-fA-F]{6}$/.test(hlColor) ? hlColor : '#0f172a', bold: true, italic: false, size: 10 });
+      appendStyledRun(tipPara, tipBodyOnly, { bg: null, fg: '#334155', bold: false, italic: false, size: 10 });
+    } else {
+      appendStyledRun(tipPara, '  ' + (memoryTip || tipBodyOnly), { bg: null, fg: '#334155', bold: false, italic: false, size: 10 });
     }
-    if (normalizedSegs.length > 0) {
-      var morphPara = cell.appendParagraph('');
-      morphPara.setSpacingBefore(2); morphPara.setSpacingAfter(5);
-      for (var mIdx = 0; mIdx < normalizedSegs.length; mIdx++) {
-        var mItem = normalizedSegs[mIdx];
-        var mTag = morphPara.appendText(' ' + mItem.label + ' ');
-        mTag.setBold(true); mTag.setFontSize(9); mTag.setForegroundColor('#FFFFFF'); mTag.setBackgroundColor(mItem.color);
-        var mPart = morphPara.appendText(' ' + mItem.part + ' ');
-        mPart.setBold(true); mPart.setFontSize(10); mPart.setForegroundColor('#0F172A'); mPart.setBackgroundColor(null);
-        var mMean = morphPara.appendText(mItem.meaning + (mIdx < normalizedSegs.length - 1 ? '    ' : ''));
-        mMean.setBold(false); mMean.setFontSize(9.5); mMean.setForegroundColor('#475569'); mMean.setBackgroundColor(null);
-      }
+  }
+
+  var morphPara = cell.appendParagraph('');
+  morphPara.setSpacingBefore(2);
+  morphPara.setSpacingAfter(6);
+  for (var j = 0; j < morphemes.length; j++) {
+    var item = morphemes[j];
+    appendStyledRun(morphPara, ' ' + item.label + ' ', { bg: item.color, fg: '#ffffff', bold: true, italic: false, size: 9 });
+    appendStyledRun(morphPara, ' ' + item.part + ' ', { bg: null, fg: '#0f172a', bold: true, italic: false, size: 10 });
+    appendStyledRun(morphPara, item.meaning + (j < morphemes.length - 1 ? '    ' : ''), { bg: null, fg: '#475569', bold: false, italic: false, size: 9.5 });
+  }
+
+  var examples = Array.isArray(card.examples) ? card.examples.slice(0, 2) : [];
+  if (examples.length > 0) {
+    var targetWordForEx = word;
+    if (!targetWordForEx) {
+      var joined = '';
+      for (var mIdx = 0; mIdx < morphemes.length; mIdx++) joined += morphemes[mIdx].part;
+      targetWordForEx = joined;
     }
-    var examples = Array.isArray(card.examples) ? card.examples : [];
-    var queryWord = String(card.word || '').replace(/[^a-zA-Z-]/g, '');
-    var highlightRe = null;
-    if (queryWord.length >= 2) {
-      var qLower = queryWord.toLowerCase();
-      var qCands = [queryWord];
-      if (qLower.slice(-3) === 'ies' && qLower.length >= 5) qCands.push(qLower.slice(0, -3) + 'y');
-      else if (qLower.slice(-2) === 'es' && qLower.length >= 5) qCands.push(qLower.slice(0, -2));
-      else if (qLower.slice(-1) === 's' && qLower.length >= 4 && qLower.slice(-2) !== 'ss') qCands.push(qLower.slice(0, -1));
-      else if (qLower.slice(-2) === 'ed' && qLower.length >= 5) qCands.push(qLower.slice(0, -2));
-      else if (qLower.slice(-3) === 'ing' && qLower.length >= 6) qCands.push(qLower.slice(0, -3));
-      qCands.sort(function (a, b) { return b.length - a.length; });
-      highlightRe = new RegExp('\\\\b(?:' + qCands.join('|') + ')[a-zA-Z]*\\\\b', 'gi');
-    }
-    for (var i = 0; i < examples.length; i++) {
-      var ex = examples[i] || {};
-      if (!ex.en && !ex.zh) continue;
+    var exHeader = cell.appendParagraph('實用例句');
+    exHeader.setSpacingBefore(3);
+    exHeader.setSpacingAfter(2);
+    exHeader.editAsText().setForegroundColor('#64748b').setBold(true).setFontSize(9);
+
+    for (var k = 0; k < examples.length; k++) {
+      var ex = examples[k] || {};
       if (ex.en) {
-        var enPrefix = (i + 1) + '. ';
-        var enStr = String(ex.en).trim();
-        var enPara = cell.appendParagraph(enPrefix + enStr);
-        enPara.setSpacingBefore(2); enPara.setSpacingAfter(ex.zh ? 1 : 2);
-        var enTextEl = enPara.editAsText();
-        enTextEl.setFontSize(10); enTextEl.setForegroundColor('#0F172A'); enTextEl.setBold(false);
-        if (highlightRe) {
-          highlightRe.lastIndex = 0;
-          var hm;
-          while ((hm = highlightRe.exec(enStr)) !== null) {
-            if (hm[0].length > 0) {
-              var hs = enPrefix.length + hm.index;
-              var he = hs + hm[0].length - 1;
-              enTextEl.setForegroundColor(hs, he, '#069EDF');
-              enTextEl.setBold(hs, he, true);
-              enTextEl.setUnderline(hs, he, true);
-            }
-          }
-        }
+        var prefix = (k + 1) + '. ';
+        var enClean = String(ex.en).trim();
+        var enPara = cell.appendParagraph('');
+        enPara.setSpacingBefore(1);
+        enPara.setSpacingAfter(1);
+        appendHighlightedExampleSentence(enPara, prefix, enClean, targetWordForEx);
       }
       if (ex.zh) {
         var zhPara = cell.appendParagraph('    ' + String(ex.zh).trim());
-        zhPara.setSpacingBefore(0); zhPara.setSpacingAfter(2);
-        var zhTextEl = zhPara.editAsText();
-        zhTextEl.setFontSize(9.5); zhTextEl.setForegroundColor('#64748B');
+        zhPara.setSpacingBefore(0);
+        zhPara.setSpacingAfter(3);
+        zhPara.editAsText().setForegroundColor('#475569').setBold(false).setFontSize(9.5);
       }
     }
-    var savedAt = String(card.savedAt || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy/MM/dd HH:mm:ss'));
-    var timePara = cell.appendParagraph(savedAt);
-    timePara.setSpacingBefore(3); timePara.setSpacingAfter(0);
-    var tTime = timePara.editAsText();
-    tTime.setFontSize(8.5); tTime.setForegroundColor('#94A3B8');
-    doc.saveAndClose();
-    return ContentService.createTextOutput(JSON.stringify({
-      success: true, status: createdNew ? 'created' : 'appended', docName: docName, docId: doc.getId(), docUrl: doc.getUrl(), totalCount: totalCount
-    })).setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ success: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
-  } finally {
-    lock.releaseLock();
   }
+
+  var foot = cell.appendParagraph('儲存時間：' + savedAt);
+  foot.setAlignment(DocumentApp.HorizontalAlignment.RIGHT);
+  foot.setSpacingBefore(2);
+  foot.setSpacingAfter(0);
+  foot.editAsText().setForegroundColor('#94a3b8').setFontSize(8.5);
+}
+
+function renderSentenceCardInCell(cell, card, sourceText, savedAt) {
+  var firstPara = cell.getChild(0).asParagraph();
+  firstPara.setSpacingBefore(0);
+
+  var translation = String(card.translation || '').trim() || '（無翻譯內容）';
+  if (sourceText) {
+    firstPara.setSpacingAfter(4);
+    var srcLabel = firstPara.appendText('原文：');
+    srcLabel.setForegroundColor('#64748b').setBold(true).setFontSize(9.5);
+    var srcBody = firstPara.appendText(sourceText);
+    srcBody.setForegroundColor('#475569').setBold(false).setFontSize(9.5);
+
+    var transPara = cell.appendParagraph(translation);
+    transPara.setSpacingBefore(2);
+    transPara.setSpacingAfter(4);
+    transPara.editAsText().setForegroundColor('#0f172a').setBold(false).setFontSize(11);
+  } else {
+    firstPara.setSpacingAfter(4);
+    var onlyTrans = firstPara.appendText(translation);
+    onlyTrans.setForegroundColor('#0f172a').setBold(false).setFontSize(11);
+  }
+
+  var foot = cell.appendParagraph('儲存時間：' + savedAt);
+  foot.setAlignment(DocumentApp.HorizontalAlignment.RIGHT);
+  foot.setSpacingBefore(2);
+  foot.setSpacingAfter(0);
+  foot.editAsText().setForegroundColor('#94a3b8').setFontSize(8.5);
+}
+
+function buildJsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
 }`;
 
   /**
