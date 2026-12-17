@@ -1054,18 +1054,48 @@
       }
     }
     var examples = Array.isArray(card.examples) ? card.examples : [];
+    var queryWord = String(card.word || '').replace(/[^a-zA-Z-]/g, '');
+    var highlightRe = null;
+    if (queryWord.length >= 2) {
+      var qLower = queryWord.toLowerCase();
+      var qCands = [queryWord];
+      if (qLower.slice(-3) === 'ies' && qLower.length >= 5) qCands.push(qLower.slice(0, -3) + 'y');
+      else if (qLower.slice(-2) === 'es' && qLower.length >= 5) qCands.push(qLower.slice(0, -2));
+      else if (qLower.slice(-1) === 's' && qLower.length >= 4 && qLower.slice(-2) !== 'ss') qCands.push(qLower.slice(0, -1));
+      else if (qLower.slice(-2) === 'ed' && qLower.length >= 5) qCands.push(qLower.slice(0, -2));
+      else if (qLower.slice(-3) === 'ing' && qLower.length >= 6) qCands.push(qLower.slice(0, -3));
+      qCands.sort(function (a, b) { return b.length - a.length; });
+      highlightRe = new RegExp('\\\\b(?:' + qCands.join('|') + ')[a-zA-Z]*\\\\b', 'gi');
+    }
     for (var i = 0; i < examples.length; i++) {
       var ex = examples[i] || {};
       if (!ex.en && !ex.zh) continue;
-      var exPara = cell.appendParagraph('');
-      exPara.setSpacingBefore(2); exPara.setSpacingAfter(2);
       if (ex.en) {
-        var tEn = exPara.appendText((i + 1) + '. ' + String(ex.en));
-        tEn.setFontSize(10); tEn.setForegroundColor('#0F172A'); tEn.setBackgroundColor(null);
+        var enPrefix = (i + 1) + '. ';
+        var enStr = String(ex.en).trim();
+        var enPara = cell.appendParagraph(enPrefix + enStr);
+        enPara.setSpacingBefore(2); enPara.setSpacingAfter(ex.zh ? 1 : 2);
+        var enTextEl = enPara.editAsText();
+        enTextEl.setFontSize(10); enTextEl.setForegroundColor('#0F172A'); enTextEl.setBold(false);
+        if (highlightRe) {
+          highlightRe.lastIndex = 0;
+          var hm;
+          while ((hm = highlightRe.exec(enStr)) !== null) {
+            if (hm[0].length > 0) {
+              var hs = enPrefix.length + hm.index;
+              var he = hs + hm[0].length - 1;
+              enTextEl.setForegroundColor(hs, he, '#069EDF');
+              enTextEl.setBold(hs, he, true);
+              enTextEl.setUnderline(hs, he, true);
+            }
+          }
+        }
       }
       if (ex.zh) {
-        var tZh = exPara.appendText((ex.en ? '\\n    ' : '') + String(ex.zh));
-        tZh.setFontSize(9.5); tZh.setForegroundColor('#64748B'); tZh.setBackgroundColor(null);
+        var zhPara = cell.appendParagraph('    ' + String(ex.zh).trim());
+        zhPara.setSpacingBefore(0); zhPara.setSpacingAfter(2);
+        var zhTextEl = zhPara.editAsText();
+        zhTextEl.setFontSize(9.5); zhTextEl.setForegroundColor('#64748B');
       }
     }
     var savedAt = String(card.savedAt || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy/MM/dd HH:mm:ss'));
